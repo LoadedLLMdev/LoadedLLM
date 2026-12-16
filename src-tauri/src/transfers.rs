@@ -399,6 +399,34 @@ fn range(response: &reqwest::blocking::Response, offset: u64) -> Result<u64, Str
     Ok(total)
 }
 
+fn range_chunk(
+    response: &reqwest::blocking::Response,
+    expected_start: u64,
+    expected_end: u64,
+    expected_total: u64,
+) -> Result<(), String> {
+    let header = response
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes "))
+        .and_then(|value| value.split_once('/'));
+    let Some((span, total)) = header else {
+        return Err("Hugging Face returned an invalid download range.".into());
+    };
+    let (start, end) = span
+        .split_once('-')
+        .and_then(|(start, end)| start.parse::<u64>().ok().zip(end.parse::<u64>().ok()))
+        .ok_or("Hugging Face returned an invalid download range.")?;
+    let total = total
+        .parse::<u64>()
+        .map_err(|_| "Hugging Face did not provide the total download size.")?;
+    if start != expected_start || end != expected_end || total != expected_total {
+        return Err("Hugging Face returned a different range than the one requested.".into());
+    }
+    Ok(())
+}
+
 fn verify_file(file: &mut File, expected: &RemoteFile, size: u64) -> Result<bool, String> {
     if file.metadata().map_err(|e| e.to_string())?.len() != size {
         return Ok(false);
@@ -560,6 +588,7 @@ fn download_parallel(
         scope.spawn(move || {
             let mut tick = Instant::now();
             let mut last = base_offset;
+            let mut smooth_speed = 0.0f64;
             while !p_done_ref.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(200));
                 if !still_running(library, job) {
@@ -569,12 +598,17 @@ fn download_parallel(
                 if tick.elapsed() >= Duration::from_millis(500) {
                     let cur = rx_ref.load(Ordering::Relaxed).min(size);
                     let elapsed = tick.elapsed().as_secs_f64();
-                    let speed = if elapsed > 0.0 && cur >= last {
-                        ((cur - last) as f64 / elapsed) as u64
+                    let instant = if elapsed > 0.0 && cur >= last {
+                        (cur - last) as f64 / elapsed
                     } else {
-                        0
+                        0.0
                     };
-                    progress(library, &job.id, cur, Some(size), speed);
+                    smooth_speed = if smooth_speed <= 0.0 {
+                        instant
+                    } else {
+                        smooth_speed * 0.65 + instant * 0.35
+                    };
+                    progress(library, &job.id, cur, Some(size), smooth_speed as u64);
                     tick = Instant::now();
                     last = cur;
                 }
@@ -661,7 +695,7 @@ fn download_parallel(
                             }
                             continue;
                         }
-                        if let Err(e) = range(&resp, start) {
+                        if let Err(e) = range_chunk(&resp, start, end, size) {
                             set_err_ref(e);
                             return;
                         }
@@ -774,12 +808,9 @@ fn transfer(library: &Library, job: &Download) -> Result<Option<String>, String>
     let output = path_key(&directory.path().join(filename));
     match directory.file(OsStr::new(filename), FileAccess::Read) {
         Ok(mut published) => {
-            // Recover only our own already-verified publication if the app exited before saving its state.
-            if job.staging_id.is_some()
-                && job.staging_id == Some(file_id(&published).map_err(|e| e.to_string())?)
-                && job.staging_parent == Some(directory.id().map_err(|e| e.to_string())?)
-                && verify_file(&mut published, &expected, size)?
-            {
+            // Reuse an existing file if it passes full size, single-link, and cryptographic hash
+            // verification (e.g. shared mmproj/dspark/config files from an earlier quant download).
+            if verify_file(&mut published, &expected, size)? {
                 progress(library, &job.id, size, Some(size), 0);
                 return Ok(Some(output));
             }

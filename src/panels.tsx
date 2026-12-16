@@ -36,10 +36,10 @@ export function Modal({ title, onClose, children, className = '', keepTitleBar =
   </>;
 }
 
-export function DownloadModel({ catalog, onClose, onFolders, onStarted }: {
-  catalog: Catalog; onClose: () => void; onFolders: () => void; onStarted: (count: number) => void;
+export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, onStarted }: {
+  catalog: Catalog; initialRepo?: string; onClose: () => void; onFolders: () => void; onStarted: (count: number) => void;
 }) {
-  const [repo, setRepo] = useState('');
+  const [repo, setRepo] = useState(initialRepo);
   const [data, setData] = useState<Repo>();
   const [root, setRoot] = useState(catalog.roots.find(root => !root.issue)?.path || '');
   const [chosen, setChosen] = useState<string[]>([]);
@@ -54,10 +54,11 @@ export function DownloadModel({ catalog, onClose, onFolders, onStarted }: {
   const classified = data?.related ? classifyRepoFiles(data.related) : undefined;
   const useSimple = !advanced && !!classified && classified.options.length > 0;
 
-  async function load(event: FormEvent) {
-    event.preventDefault(); setError(''); setBusy(true);
+  async function loadRepo(targetRepo: string) {
+    if (!targetRepo.trim()) return;
+    setError(''); setBusy(true);
     try {
-      const loaded = await invoke<Repo>('load_repo', { repo });
+      const loaded = await invoke<Repo>('load_repo', { repo: targetRepo });
       const info = classifyRepoFiles(loaded.related || []);
       setData(loaded); setRepo(loaded.id);
       setChosen([]);
@@ -72,6 +73,17 @@ export function DownloadModel({ catalog, onClose, onFolders, onStarted }: {
     catch (error) { setError(String(error)); }
     finally { setBusy(false); }
   }
+
+  async function load(event: FormEvent) {
+    event.preventDefault();
+    await loadRepo(repo);
+  }
+
+  useEffect(() => {
+    if (initialRepo.trim()) {
+      void loadRepo(initialRepo);
+    }
+  }, [initialRepo]);
 
   const effectiveSelection = (() => {
     if (!useSimple || !classified) return chosen;
@@ -229,8 +241,12 @@ export function TransferList({ items, report, refresh, onNew }: { onNew: () => v
     const received = jobs.reduce((n,j,i) => n + (j.state === 'complete' ? sizes[i] ?? j.received : j.received),0);
     const speed = running.reduce((n,j) => n + j.speed,0);
     const checking = running.length > 0 && running.every(j => j.received === (j.total ?? j.file.size) && !j.speed);
-    const eta = total != null && total > received && speed > 0 && !failed.length && !paused
-      ? timeLeft((total - received) / speed) : '—';
+    const activeRemaining = active.reduce((n, j) => {
+      const sz = j.total ?? j.file.size;
+      return sz != null ? n + Math.max(0, sz - j.received) : n;
+    }, 0);
+    const eta = running.length > 0 && activeRemaining > 0 && speed > 0
+      ? timeLeft(activeRemaining / speed) : '—';
     const percent = total ? Math.min(100, received * 100 / total) : null;
     const status = checking ? 'Verifying' : running.length ? 'Downloading' : active.length ? 'Queued' : failed.length ? 'Needs attention' : 'Paused';
     const open = expanded === key;

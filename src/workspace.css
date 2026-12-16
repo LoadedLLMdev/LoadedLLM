@@ -24,7 +24,13 @@
 .reference-workspace .app-workspace.with-expanded { --dock: 372px; }
 
 .reference-workspace .sidebar { background: #030303; border-color: #2b2c2c; padding: 0 18px; min-width: 0; }
-.reference-workspace .nav-scroll { padding-top: 45px; overflow-x: hidden; }
+.reference-workspace .nav-scroll { padding-top: 12px; overflow-x: hidden; }
+.nav-collapse-row { display: flex; justify-content: flex-start; padding-left: 11.5px; margin-bottom: 10px; }
+.nav-collapse {
+  display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px;
+  border-radius: 9px; color: #9a9ca0; transition: background 120ms, color 120ms;
+}
+.nav-collapse:hover { background: #151717; color: #f4f5f5; }
 .primary-navigation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
 .nav-item { position: relative; }
 .reference-workspace .primary-navigation .nav-link {
@@ -40,6 +46,7 @@
 .nav-item:hover .nav-quick-add, .nav-item:focus-within .nav-quick-add { opacity: 1; }
 .offline-indicator { position: absolute; top: 9px; right: 10px; width: 5px; height: 5px; border-radius: 50%; background: #deb46f; }
 .reference-workspace.sidebar-compact .sidebar { padding-inline: 8px; }
+.reference-workspace.sidebar-compact .nav-collapse-row { justify-content: center; padding-left: 0; }
 .reference-workspace.sidebar-compact .primary-navigation .nav-link { padding: 0; justify-content: center; }
 .reference-workspace.sidebar-compact .nav-quick-add { display: none; }
 

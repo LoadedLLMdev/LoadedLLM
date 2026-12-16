@@ -3,11 +3,12 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ArrowDownToLine, Archive, ChevronDown, CircleAlert, CircleCheck, Compass,
   FolderPlus, Grid2X2, HardDrive, Layers3, List,
-  LoaderCircle, Minus, Search, Settings, Square, X
+  LoaderCircle, Minus, PanelLeftClose, PanelLeftOpen, Search, Settings, Square, X
 } from 'lucide-react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArchivePickerModal, ArchiveView } from './archive-panel';
+import { DiscoverPage } from './discover';
 import { Empty, FolderAction, Issue, ModelTile } from './library';
 import appIcon from './assets/app-icon.png';
 import { DownloadModel, TransferList } from './panels';
@@ -54,11 +55,10 @@ function matchesCategory(model: Model, category: Category) {
   }
 }
 
-function TitleBar({ compact, onToggle }: { compact: boolean; onToggle: () => void }) {
+function TitleBar() {
   const native = () => getCurrentWindow();
   return <header className="window-bar" data-tauri-drag-region>
-    <button className="window-title" onClick={onToggle} title={compact ? 'Expand sidebar' : 'Collapse sidebar'}
-      aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}><img className="titlebar-icon" src={appIcon} alt="" draggable={false}/>LoadedLLM</button>
+    <div className="window-title" data-tauri-drag-region><img className="titlebar-icon" src={appIcon} alt="" draggable={false}/>LoadedLLM</div>
     <div className="window-drag" data-tauri-drag-region/>
     <div className="window-actions">
       <button type="button" aria-label="Minimize window" onClick={() => native().minimize()}><Minus size={15}/></button>
@@ -84,7 +84,7 @@ function App() {
   const [selected, setSelected] = useState<string>();
   const [category, setCategory] = useState<Category | ''>('LLMs');
 
-  const [showDownload, setShowDownload] = useState(false);
+  const [downloadRepo, setDownloadRepo] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage>();
   const [busy, setBusy] = useState('');
   const [connected, setConnected] = useState(false);
@@ -149,7 +149,7 @@ function App() {
   const downloadsActive = new Set(transfers.filter(isActiveTransfer).map(transferGroupKey)).size;
   const archiveRunning = archiveOverview?.job?.state === 'running';
   const folder = page.startsWith('folder:') ? page.slice(7) : '';
-  const libraryPage = !['archives', 'downloads', 'storage', 'settings'].includes(page);
+  const libraryPage = !['archives', 'discover', 'downloads', 'storage', 'settings'].includes(page);
   const title = page === 'library' ? 'Models' : basename(folder);
 
   function navigate(next: string) {
@@ -214,17 +214,20 @@ function App() {
   const driveRatio = driveInfo && driveInfo.total > 0 ? 100 * (driveInfo.total - driveInfo.free) / driveInfo.total : 0;
 
   return <div className={`app-shell reference-workspace ${compact ? 'sidebar-compact' : ''}`}>
-    <TitleBar compact={compact} onToggle={() => { setCompact(!compact); localStorage.setItem('sidebar', !compact ? 'compact' : 'expanded'); }}/>
-    <div className="app-workspace" inert={!!activeModel || showDownload || archivePickerInitial !== null || quantTarget !== null}>
+    <TitleBar/>
+    <div className="app-workspace" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <nav className="sidebar" aria-label="Library navigation">
         <div className="nav-scroll">
+          <div className="nav-collapse-row">
+            <button type="button" className="nav-collapse" onClick={() => { setCompact(!compact); localStorage.setItem('sidebar', !compact ? 'compact' : 'expanded'); }}
+              title={compact ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}>
+              {compact ? <PanelLeftOpen size={20} strokeWidth={1.65}/> : <PanelLeftClose size={20} strokeWidth={1.65}/>}
+            </button>
+          </div>
           <section className="nav-section primary-navigation" aria-label="Library views">
             {navigation.map(({ id, label, icon: Icon }) => <div className="nav-item" key={id}>
               <button title={label} className={`nav-link ${page === id ? 'active' : ''}`} aria-current={page === id ? 'page' : undefined}
-                onClick={() => {
-                  if (id === 'discover') setShowDownload(true);
-                  else navigate(id);
-                }}><Icon size={23} strokeWidth={1.55}/><span>{label}</span>
+                onClick={() => navigate(id)}><Icon size={23} strokeWidth={1.55}/><span>{label}</span>
                 {id === 'downloads' && downloadsActive > 0 && <small>{downloadsActive}</small>}
                 {id === 'archives' && archiveRunning && <small>•••</small>}
                 {id === 'archives' && !archiveRunning && (archiveOverview?.summary.modelCount || 0) > 0 && <small>{archiveOverview?.summary.modelCount}</small>}
@@ -311,7 +314,8 @@ function App() {
               onRefresh={async () => { await refreshArchives(); await refresh(); }}
               report={showToast}
             />}
-            {page === 'downloads' && <TransferList items={transfers} report={showToast} refresh={refreshTransfers} onNew={() => setShowDownload(true)}/>}
+            {page === 'discover' && <DiscoverPage offline={catalog.offline} onSelectRepo={repo => setDownloadRepo(repo)}/>}
+            {page === 'downloads' && <TransferList items={transfers} report={showToast} refresh={refreshTransfers} onNew={() => navigate('discover')}/>}
             {page === 'storage' && <Storage catalog={catalog} models={models} archive={archiveOverview}
               volumes={volumes} volume={driveName} onDrive={setSelectedDrive}
               onAdd={chooseFolders} onArchives={() => navigate('archives')}
@@ -322,7 +326,7 @@ function App() {
         </main>
       </div>
     </div>
-    <footer className="storage-status" inert={!!activeModel || showDownload || archivePickerInitial !== null || quantTarget !== null}>
+    <footer className="storage-status" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <button className="drive-footer" onClick={() => navigate('storage')} title="Storage usage">
         <span className="drive-label"><HardDrive size={20} strokeWidth={1.55}/><strong>{driveName ? `${driveName} Drive` : 'Storage'}</strong></span>
         <span className="drive-summary">{driveInfo
@@ -352,8 +356,8 @@ function App() {
       onFinished={refresh}
       report={showToast}
     />}
-    {showDownload && <DownloadModel catalog={catalog} onClose={() => setShowDownload(false)} onFolders={chooseFolders}
-      onStarted={count => { setShowDownload(false); void refreshTransfers(); navigate('downloads'); showToast(count ? 'Model download queued.' : 'The selected files are already in Downloads.'); }}/>}
+    {downloadRepo !== null && <DownloadModel catalog={catalog} initialRepo={downloadRepo} onClose={() => setDownloadRepo(null)} onFolders={chooseFolders}
+      onStarted={count => { setDownloadRepo(null); void refreshTransfers(); navigate('downloads'); showToast(count ? 'Model download queued.' : 'The selected files are already in Downloads.'); }}/>}
     {toast && <div className={`toast ${toast.error ? 'toast-error' : ''}`} role={toast.error ? 'alert' : 'status'}>
       {toast.error ? <CircleAlert size={17}/> : <CircleCheck size={17}/>}<span>{toast.message}</span>
       <button className="icon-button" onClick={() => setToast(undefined)} aria-label="Dismiss notification"><X size={15}/></button>

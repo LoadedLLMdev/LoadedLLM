@@ -866,6 +866,23 @@ fn quant_cancel(state: AppLibrary<'_>) {
 }
 
 #[tauri::command]
+async fn search_hub(
+    state: AppLibrary<'_>,
+    query: String,
+    gguf_only: bool,
+    sort: String,
+) -> Result<Vec<hub::HubSearchItem>, String> {
+    let library = Arc::clone(state.inner());
+    background(move || {
+        if library.inner.lock().unwrap().catalog.offline {
+            return Err("Offline mode is on. Switch it off in Settings to search Hugging Face.".into());
+        }
+        hub::search_models(&query, gguf_only, &sort)
+    })
+    .await
+}
+
+#[tauri::command]
 fn set_hf_token(state: AppLibrary<'_>, token: String) -> Result<bool, String> {
     state.set_hf_token(token)
 }
@@ -900,6 +917,7 @@ fn main() {
             file_info,
             cached_repo,
             load_repo,
+            search_hub,
             start_download,
             transfer_action,
             remove_transfers,

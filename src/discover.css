@@ -1,0 +1,282 @@
+.discover-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.discover-head h1 {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 620;
+  letter-spacing: -0.03em;
+}
+
+.discover-head p {
+  margin: 5px 0 0;
+  color: #a9abb0;
+  font-size: 14.5px;
+}
+
+.discover-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.discover-search {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  height: 50px;
+  padding: 0 18px;
+  background: #0d0e0f;
+  border: 1px solid #4c4e52;
+  border-radius: 26px;
+  color: #c3c5ca;
+}
+
+.discover-search:focus-within {
+  border-color: #e45157;
+  box-shadow: 0 0 0 2px #ff484829;
+}
+
+.discover-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  color: #f5f5f6;
+  font-size: 16px;
+  outline: none;
+}
+
+.discover-search input:focus,
+.discover-search input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.discover-search input::placeholder {
+  color: #8f929a;
+}
+
+.discover-open-exact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 16px;
+  background: #ff565b;
+  color: #190405;
+  font-size: 13px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.discover-open-exact:hover {
+  background: #ff7377;
+}
+
+.discover-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.discover-pills {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #0d0e0f;
+  border: 1px solid #2b2d30;
+}
+
+.discover-pills button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 520;
+  color: #b4b6bc;
+  transition: background 120ms, color 120ms;
+}
+
+.discover-pills button:hover {
+  color: #f5f5f6;
+}
+
+.discover-pills button.active {
+  background: #2b1517;
+  color: #ffd7d8;
+  border: 1px solid #7c353a;
+}
+
+.discover-meta {
+  font-size: 13.5px;
+  color: #9b9ea5;
+}
+
+.discover-loading,
+.discover-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 56px 24px;
+  border-radius: 16px;
+  border: 1px solid #26282b;
+  background: #0c0d0e;
+  color: #a9abb0;
+  text-align: center;
+}
+
+.discover-loading {
+  flex-direction: row;
+  gap: 10px;
+}
+
+.discover-empty strong {
+  color: #f2f2f4;
+  font-size: 16px;
+}
+
+.discover-empty p {
+  margin: 0;
+  max-width: 44ch;
+  font-size: 13.5px;
+}
+
+.discover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+  gap: 16px;
+}
+
+.discover-card {
+  background: #0c0d0e;
+  border: 1px solid #2d2f33;
+  border-radius: 16px;
+  transition: border-color 140ms, background 140ms, transform 140ms;
+}
+
+.discover-card:hover {
+  border-color: #9e484d;
+  background: #141011;
+}
+
+.discover-card-body {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 16px 18px 15px;
+  text-align: left;
+  color: inherit;
+}
+
+.discover-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.discover-logo {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: #151719;
+  border: 1px solid #282a2e;
+  overflow: hidden;
+  flex: none;
+}
+
+.discover-logo .model-logo {
+  width: 28px;
+  height: 28px;
+}
+
+.discover-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.discover-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 560;
+  background: #1c1e21;
+  border: 1px solid #303338;
+  color: #cfd1d6;
+}
+
+.discover-badge.gguf {
+  background: #271517;
+  border-color: #6b3035;
+  color: #ffb5b8;
+}
+
+.discover-badge.gated {
+  background: #251e12;
+  border-color: #624d25;
+  color: #f0ca7d;
+}
+
+.discover-card h3 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 620;
+  color: #f4f4f6;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discover-owner {
+  margin-top: 2px;
+  font-size: 13.5px;
+  color: #9e9fa6;
+}
+
+.discover-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: auto;
+  padding-top: 14px;
+  font-size: 13px;
+  color: #b4b6bc;
+  font-variant-numeric: tabular-nums;
+}
+
+.discover-stats > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.discover-cta {
+  margin-left: auto;
+  color: #ff8c90;
+  font-weight: 600;
+}
+
+.discover-card:hover .discover-cta {
+  color: #ffb3b5;
+}

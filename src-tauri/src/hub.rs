@@ -8,6 +8,7 @@ use reqwest::{
     blocking::{Client, Response},
     redirect, Url,
 };
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     io::Read,
@@ -635,4 +636,146 @@ pub fn identify(file: &Record, permitted: &impl Fn() -> bool) -> Result<Option<C
     }
     let (repo, value) = matches.pop().unwrap();
     Ok(Some(card(&client, &repo, &value, permitted)))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubSearchItem {
+    pub id: String,
+    pub owner: String,
+    pub name: String,
+    pub downloads: u64,
+    pub likes: u64,
+    pub gated: bool,
+    pub gguf: bool,
+    pub pipeline: Option<String>,
+    pub tags: Vec<String>,
+    pub updated: Option<String>,
+}
+
+fn is_trusted_publisher(owner: &str) -> bool {
+    matches!(
+        owner.to_ascii_lowercase().as_str(),
+        "unsloth"
+            | "liquidai"
+            | "ggml-org"
+            | "bartowski"
+            | "qwen"
+            | "google"
+            | "meta-llama"
+            | "mistralai"
+            | "deepseek-ai"
+            | "mradermacher"
+            | "lmstudio-community"
+            | "nvidia"
+            | "microsoft"
+    )
+}
+
+/// Search Hugging Face models by natural keyword (or fetch trending models when `query` is empty).
+pub fn search_models(
+    query: &str,
+    gguf_only: bool,
+    sort: &str,
+) -> Result<Vec<HubSearchItem>, String> {
+    let q = query.trim();
+    if q.chars().count() > 120 {
+        return Err("Search query is too long.".into());
+    }
+    let client = client()?;
+    let mut url = Url::parse("https://huggingface.co/api/models").unwrap();
+    let api_sort = match sort {
+        "downloads" => "downloads",
+        "likes" => "likes",
+        _ => "trendingScore",
+    };
+    {
+        let mut pairs = url.query_pairs_mut();
+        if !q.is_empty() {
+            pairs.append_pair("search", q);
+        }
+        if gguf_only {
+            pairs.append_pair("filter", "gguf");
+        }
+        pairs
+            .append_pair("sort", api_sort)
+            .append_pair("direction", "-1")
+            .append_pair("limit", "30");
+    }
+    let list = json(&client, url)?;
+    let mut out = Vec::new();
+    for entry in list.as_array().into_iter().flatten() {
+        let Some(id) = json_string(&entry["id"]).and_then(|id| valid_repo(&id).ok()) else {
+            continue;
+        };
+        let Some((owner, name)) = id.split_once('/') else {
+            continue;
+        };
+        let tags: Vec<String> = entry["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let gguf = tags.iter().any(|t| t.eq_ignore_ascii_case("gguf"))
+            || name.to_ascii_lowercase().contains("gguf");
+        let gated = match &entry["gated"] {
+            Value::Bool(b) => *b,
+            Value::String(s) => !s.is_empty() && !s.eq_ignore_ascii_case("false"),
+            _ => false,
+        };
+        let downloads = entry["downloads"].as_u64().unwrap_or(0);
+        let likes = entry["likes"].as_u64().unwrap_or(0);
+        let pipeline = json_string(&entry["pipeline_tag"]);
+        let updated = json_string(&entry["lastModified"]);
+        out.push(HubSearchItem {
+            id: id.clone(),
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+            downloads,
+            likes,
+            gated,
+            gguf,
+            pipeline,
+            tags: tags
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        t.to_ascii_lowercase().as_str(),
+                        "gguf"
+                            | "safetensors"
+                            | "vision"
+                            | "image-text-to-text"
+                            | "audio"
+                            | "reasoning"
+                            | "code"
+                            | "multilingual"
+                    )
+                })
+                .take(4)
+                .collect(),
+            updated,
+        });
+    }
+
+    // When the user typed a search query, gently promote well-known/official GGUF publishers
+    // so clean repos (Unsloth, LiquidAI, ggml-org, etc.) appear near the top.
+    if !q.is_empty() {
+        out.sort_by(|a, b| {
+            let score = |item: &HubSearchItem| -> u64 {
+                let base = match sort {
+                    "likes" => item.likes.saturating_mul(20),
+                    _ => item.downloads,
+                };
+                let trust_mult = if is_trusted_publisher(&item.owner) { 3 } else { 1 };
+                let gguf_mult = if gguf_only || item.gguf { 2 } else { 1 };
+                base.saturating_mul(trust_mult).saturating_mul(gguf_mult)
+                    .saturating_add(if is_trusted_publisher(&item.owner) { 500 } else { 0 })
+            };
+            score(b).cmp(&score(a))
+        });
+    }
+
+    out.truncate(24);
+    Ok(out)
 }

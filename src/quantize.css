@@ -1,0 +1,75 @@
+.reference-workspace .quant-dialog.modal {
+  width:min(460px,calc(100vw - 30px)); color:#f6f5f5; background:#101011;
+  border:1px solid #39393c; border-radius:21px; box-shadow:inset 0 1px #ffffff09,0 24px 80px #000b;
+  font-size:14px; overscroll-behavior:contain;
+}
+.reference-workspace .quant-dialog .modal-head,.reference-workspace .quant-dialog .modal-footer {
+  background:transparent; border-color:#29292c; padding:16px 22px;
+}
+.reference-workspace .quant-dialog .modal-head {border:0;padding-bottom:8px}
+.quant-dialog .modal-head h2 {font-size:18px;font-weight:620;letter-spacing:-.45px}
+.quant-dialog .modal-head button {border-radius:50%;color:#bdbdc1}
+.quant-dialog .modal-head button:hover {background:#252526}
+.quant-content {padding:6px 22px 0}
+.quant-source,.quant-output,.quant-extra summary,.quant-fetch,.quant-install,.quant-dialog .modal-footer span,
+.quant-dialog .modal-footer button,.quant-install button {display:flex;align-items:center;gap:9px}
+.quant-source {margin:2px 0 16px}
+.quant-source .model-logo {width:28px;height:28px}
+.quant-source strong {font-size:14px;font-weight:540;overflow-wrap:anywhere}
+.quant-source>span:last-child {margin-left:auto;font-size:12px;white-space:nowrap;color:#a6a6ae}
+.quant-dial {position:relative;display:grid;grid-template-columns:36px minmax(0,1fr) 36px;align-items:center;
+  gap:8px;padding:24px 16px 17px;background:radial-gradient(ellipse at 50% 125%,#48171d66,transparent 72%),#09090a;
+  border:1px solid #303033;border-radius:15px;text-align:center}
+.quant-dial button {width:36px;height:36px;display:grid;place-items:center;border-radius:50%;border:1px solid #39393c;background:#1a1a1c;color:#ececee}
+.quant-dial button svg {width:18px}
+.quant-dial button:enabled:hover {background:#332023;border-color:#a24449;color:#ff9799}
+.quant-dial button:active {transform:scale(.95)}
+.quant-value strong {display:block;font-size:29px;line-height:1.2;letter-spacing:-.7px;font-weight:620;overflow-wrap:anywhere}
+.quant-value span {display:block;font-size:13px;color:#b8b6ba;margin-top:6px}
+.quant-scale {grid-column:1/-1;position:relative;display:flex;align-items:end;justify-content:space-between;height:25px;margin:7px 6px 0}
+.quant-scale i {background:#4c4446;width:1px;height:7px}
+.quant-scale .major {height:13px;background:#837577}
+.quant-scale b {position:absolute;bottom:-1px;width:3px;height:21px;transform:translateX(-50%);background:#ff5359;border-radius:4px;box-shadow:0 0 10px #ff343980}
+.quant-output {color:#c2c0c4;font:12px/1.45 Consolas,ui-monospace,monospace;margin:15px 2px;overflow-wrap:anywhere}
+.quant-output svg {color:#ff777b;flex:none}
+.quant-extra {border-top:1px solid #29292b;color:#bdbcc1}
+.quant-extra summary {height:47px;list-style:none;cursor:pointer;font-size:13px}
+.quant-extra summary::-webkit-details-marker {display:none}
+.quant-extra summary svg:last-child {margin-left:auto}
+.quant-extra[open] summary svg:last-child {transform:rotate(180deg)}
+.quant-extra summary:hover {color:white}
+.quant-extra>div {padding-bottom:16px;font-size:12px}
+.quant-extra p,.quant-note,.quant-install p {font-size:12px;color:#aba9ae;line-height:1.5;overflow-wrap:anywhere}
+.quant-note,.quant-install,.quant-error {margin-bottom:13px}
+.quant-error {font-size:13px;color:#ff9696;overflow-wrap:anywhere}
+.quant-fetch {margin:7px 0}
+.quant-fetch input {min-width:0;flex:1;border-radius:8px;border:1px solid #38383a;background:#09090a;padding:9px;color:white}
+.quant-fetch button,.quant-install button,.quant-dialog .modal-footer button {background:#242426;white-space:nowrap;padding:9px 12px;border-radius:9px;font-size:13px;font-weight:550;color:#eee}
+.quant-dialog .modal-footer {justify-content:space-between}
+.quant-dialog .modal-footer span {font-size:12px;gap:6px;color:#aeabb1}
+.quant-dialog .modal-footer .quant-go {padding:0 20px;height:40px;background:#ff565b;color:#190405;border:1px solid #ff7579;border-radius:11px;font-size:14px;font-weight:640}
+.quant-dialog .modal-footer .quant-go:enabled:hover {background:#ff7276}
+.quant-job {padding:16px 0 22px;border-top:1px solid #303032;overflow-wrap:anywhere}
+.quant-job p,.quant-job>div {color:#bcbac1;font-size:13px;margin-top:6px}
+.quant-job>div {display:flex;justify-content:space-between}
+.quant-job progress {accent-color:#ff555a;width:100%;height:9px;margin-top:15px}
+@media(prefers-reduced-motion:no-preference){
+  .quant-scale b {transition:left .24s cubic-bezier(.2,.8,.3,1)}
+  .quant-value,.quant-extra[open]>div {animation:quant-in .18s ease-out}
+  @keyframes quant-in {from{opacity:0;transform:translateY(4px)}}
+}
+@container(max-width:410px){
+  .model-card .inline-actions:has(button:nth-child(4)) {left:12px;right:12px;gap:4px}
+  .model-card .inline-actions:has(button:nth-child(4)) button {padding:0 5px;gap:4px;font-size:12px;flex:auto}
+}
+@container(max-width:335px){
+  .model-card .inline-actions:has(button:nth-child(4)) svg {display:none}
+}
+.quant-scale input {position:absolute;inset:0;z-index:1;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.quant-scale:has(input:focus-visible) {outline:1px solid #fd696d;outline-offset:4px;border-radius:4px}
+.quant-scale input:disabled {cursor:default}
+.quant-dialog .quant-extra summary:focus-visible {outline:1px solid #ff787b;outline-offset:-1px;border-radius:6px}
+.quant-job progress {appearance:none;display:block;overflow:hidden;height:6px;border:0;border-radius:6px;background:#343435}
+.quant-job progress::-webkit-progress-bar {background:#343435}
+.quant-job progress::-webkit-progress-value {border-radius:6px;background:#ff555a;transition:width .32s linear}
+.quant-job progress::-moz-progress-bar {background:#ff555a;border-radius:6px}

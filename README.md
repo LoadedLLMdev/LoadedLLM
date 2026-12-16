@@ -1,0 +1,45 @@
+# LoadedLLM
+
+LoadedLLM is an MIT-licensed Windows library for locally downloaded AI models. It indexes GGUF, SafeTensors, and ONNX models in place and stores the library in SQLite.
+
+## Get started
+
+1. Open `LoadedLLM.exe` on 64-bit Windows 10 or 11 with the Microsoft Edge WebView2 Runtime installed.
+2. Use the folder-plus button beside **Library** or choose **Settings → Add folder**. Select one or more model folders on any mounted drive.
+3. Search with **Ctrl+K**, switch between grid and list views, or open a model to inspect its variants, metadata, and local files.
+
+Open **Discover** to choose files from a public Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.
+
+LoadedLLM retrieves the file size and digest from the pinned revision before each transfer. It checks the published SHA-256 for large files and accepts a published Git blob ID for files up to 32 MiB. A transfer can use up to 256 GiB per file and reserves free space on the destination drive. Partial files from version 0.1.0 stay untouched. Resuming one of those transfers starts fresh in a new staging file.
+
+## Indexing and privacy
+
+- The background scanner checks registered folders roughly every 12 seconds. Select folders on local drives. The scanner skips junctions, symlinks, and files with multiple hard links, and retains the index for disconnected drives. Common numbered shards and quantization suffixes are grouped within a folder.
+- File headers and nearby `config.json` files supply local metadata. Tensor-element counts appear as approximate parameter counts. Memory estimates cover model weights. Missing fields display **Unknown**.
+- Automatic Hugging Face lookup is off by default, including for existing libraries. If you enable it in Settings, LoadedLLM can send an embedded Hugging Face repository ID or search using a filename or parent folder name. Local file hashes and contents stay on the device.
+- **Settings → Offline mode** pauses new network lookups and transfers. You can manually link a repository or request a download with automatic lookup off. The app caches model cards for offline viewing. Personal notes and tags stay on your machine.
+- Metadata archives include collections, notes, tags, linked repositories, and cached model cards. They can contain local path identifiers. Imports merge into the existing library and never grant access to additional folders. Export uses a fresh filename.
+- Local app data is stored under `%LOCALAPPDATA%\app.loadedllm.library`.
+
+## Build from source
+
+Use Node.js 22.12 or later, stable Rust with the Windows MSVC target, Visual Studio Build Tools with Desktop C++ and a Windows SDK, and the WebView2 Runtime.
+
+```powershell
+npm ci
+npm run tauri dev
+npm run tauri build -- --no-bundle
+```
+
+The executable is built at `src-tauri\target\release\loadedllm.exe`. Use `npm run tauri build` to also create an NSIS installer. These local builds are unsigned.
+
+```powershell
+npm run build
+cargo check --release --tests --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
+```
+
+References for supported formats and repository metadata are available in the [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md), [SafeTensors documentation](https://huggingface.co/docs/safetensors/index), and [Hugging Face Hub API](https://huggingface.co/docs/hub/api).
+
+## Model logos
+
+Model cards match common model families and publishers to bundled artwork from [Lobe Icons](https://github.com/lobehub/lobe-icons), with a [copy of its MIT license](src/assets/logos/LOBE-LICENSE.txt). The Bonsai and Inkling cards use the official [Prism ML](https://huggingface.co/prism-ml) and [Thinking Machines Lab](https://huggingface.co/thinkingmachines) profile marks. Brand marks belong to their respective owners. The app displays these assets offline.

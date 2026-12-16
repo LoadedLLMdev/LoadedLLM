@@ -1,0 +1,305 @@
+import { invoke } from '@tauri-apps/api/core';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  ArrowDownToLine, Check, ChevronDown, CircleCheck, Clock, Gauge, Plus, FolderOpen,
+  Link2, LoaderCircle, Pause, Play, Search, X
+} from 'lucide-react';
+import { ModelLogo } from './model-logo';
+
+import { classifyRepoFiles, isQ4, quickVersions, type DownloadOption } from './download-classifier';
+import { Issue } from './library';
+import { bytes, groupFiles, isActiveTransfer, localPath, transferGroupKey, type Catalog, type Repo, type Transfer } from './types';
+
+export function Modal({ title, onClose, children, className = '', keepTitleBar = false }: {
+  title: string; onClose: () => void; children: ReactNode; className?: string; keepTitleBar?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    if (keepTitleBar) {
+      dialog?.show();
+      (dialog?.querySelector('input') ?? dialog?.querySelector('button'))?.focus();
+    } else {
+      dialog?.showModal();
+    }
+    return () => dialog?.close();
+  }, [keepTitleBar]);
+  return <>
+    {keepTitleBar && <div className="window-modal-backdrop" aria-hidden="true" onClick={onClose}/>}
+    <dialog className={`modal ${className} ${keepTitleBar ? 'window-modal' : ''}`} ref={ref} aria-labelledby={titleId}
+      onKeyDown={event => { if (keepTitleBar && event.key === 'Escape') { event.stopPropagation(); onClose(); } }}
+      onCancel={event => { event.preventDefault(); onClose(); }}>
+      <header className="modal-head"><h2 id={titleId}>{title}</h2><button type="button" className="icon-button" aria-label="Close" onClick={onClose}><X size={17}/></button></header>
+      {children}
+    </dialog>
+  </>;
+}
+
+export function DownloadModel({ catalog, onClose, onFolders, onStarted }: {
+  catalog: Catalog; onClose: () => void; onFolders: () => void; onStarted: (count: number) => void;
+}) {
+  const [repo, setRepo] = useState('');
+  const [data, setData] = useState<Repo>();
+  const [root, setRoot] = useState(catalog.roots.find(root => !root.issue)?.path || '');
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [advanced, setAdvanced] = useState(false);
+  const [showAllOptions, setShowAllOptions] = useState(false);
+  const [selectedOption, setSelectedOption] = useState('');
+  const [companionState, setCompanionState] = useState<Record<string, boolean>>({});
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const classified = data?.related ? classifyRepoFiles(data.related) : undefined;
+  const useSimple = !advanced && !!classified && classified.options.length > 0;
+
+  async function load(event: FormEvent) {
+    event.preventDefault(); setError(''); setBusy(true);
+    try {
+      const loaded = await invoke<Repo>('load_repo', { repo });
+      const info = classifyRepoFiles(loaded.related || []);
+      setData(loaded); setRepo(loaded.id);
+      setChosen([]);
+      setQuery('');
+      setShowAllOptions(false);
+      setAdvanced(info.options.length === 0);
+      setSelectedOption(info.defaultOptionId || '');
+      const defaults: Record<string, boolean> = {};
+      for (const c of info.companions) defaults[c.id] = c.defaultChecked;
+      setCompanionState(defaults);
+    }
+    catch (error) { setError(String(error)); }
+    finally { setBusy(false); }
+  }
+
+  const effectiveSelection = (() => {
+    if (!useSimple || !classified) return chosen;
+    const opt = classified.options.find(o => o.id === selectedOption);
+    if (!opt) return [];
+    const names = opt.files.map(f => f.name);
+    for (const comp of classified.companions) {
+      if (companionState[comp.id]) names.push(comp.file.name);
+    }
+    for (const meta of classified.autoMetadata) {
+      names.push(meta.name);
+    }
+    return [...new Set(names)];
+  })();
+
+  const effectiveBytes = (() => {
+    if (!data?.related) return 0;
+    const set = new Set(effectiveSelection);
+    return data.related.filter(f => set.has(f.name)).reduce((s, f) => s + (f.size || 0), 0);
+  })();
+
+  async function queue() {
+    if (!data || !effectiveSelection.length) return;
+    setBusy(true); setError('');
+    try { onStarted(await invoke<number>('start_download', { repo: data.id, selection: effectiveSelection, root })); }
+    catch (error) { setError(String(error)); }
+    finally { setBusy(false); }
+  }
+
+  const files = data?.related?.filter(file => file.name.toLowerCase().includes(query.toLowerCase())) || [];
+  const options = classified?.options || [];
+  const picks = quickVersions(options, selectedOption);
+  const roots = catalog.roots.filter(f => !f.issue);
+  const ready = roots.some(f => f.path === root);
+  const [foldersOpen, setFoldersOpen] = useState(false);
+  const selectedNames = new Set(effectiveSelection);
+  const unknown = data?.related?.some(f => selectedNames.has(f.name) && f.size == null);
+  function versionName(o: DownloadOption) {
+    if (o.quant === 'BF16') return 'Full weight';
+    if (isQ4(o.quant)) return 'Q4';
+    if (o.quant === 'SafeTensors') return 'Full model';
+    if (o.tier === 'master' || o.quant === 'F32') return 'Full precision';
+    if (o.tier === 'small') return 'Compact';
+    if (o.tier === 'high') return 'High quality';
+    if (o.label.startsWith('Balanced')) return 'Balanced';
+    return 'GGUF';
+  }
+  function option(o: DownloadOption) {
+    return <label className="dl-option" key={o.id}>
+      <input type="radio" name="download-variant" checked={selectedOption === o.id} onChange={() => setSelectedOption(o.id)}/>
+      <span className="dl-tick"><Check size={12} strokeWidth={3}/></span>
+      <strong>{versionName(o)}</strong>
+      <b>{o.files.some(f => f.size == null) ? 'Unknown' : bytes(o.totalBytes)}</b>
+      <span className="dl-code">{options.some(x => x.id !== o.id && x.quant === o.quant) ? o.files[0].name : o.quant}{o.files.length > 1 && ' · '+o.files.length+' parts'}</span>
+    </label>;
+  }
+
+  return <Modal title="Download from Hugging Face" onClose={onClose} className="download-modal" keepTitleBar>
+    <div className="dl-body">
+      {catalog.offline && <Issue>Offline mode is on. Switch it off in Settings to download files.</Issue>}
+      <form onSubmit={load} className="dl-search">
+        <Link2 size={18}/>
+        <input autoFocus aria-label="Hugging Face repository" readOnly={busy} value={repo} onChange={event => { setRepo(event.target.value); setData(undefined); setChosen([]); setError(''); }} placeholder="Paste a model URL or owner/model" required/>
+        <button type="submit" disabled={busy || catalog.offline || !repo.trim()}>{busy && !data ? <LoaderCircle size={16} className="spin"/> : <Search size={15}/>} Find model</button>
+      </form>
+      {data && classified && <>
+        <div className="dl-heading">
+          <strong>{useSimple ? 'Model version' : 'Repository files'}</strong>
+          {options.length > 0 && <button onClick={() => {
+            if (!advanced) setChosen(effectiveSelection);
+            setAdvanced(!advanced);
+          }}>{advanced ? 'Back to versions' : 'All files (' + (data.related?.length || 0) + ')'}</button>}
+        </div>
+        {useSimple ? <>
+          <div className={showAllOptions ? 'dl-list' : 'dl-cards'} role="radiogroup" aria-label="Model version">
+            {(showAllOptions ? options : picks).map(option)}
+          </div>
+          {options.length > 3 && <button className="dl-expand" aria-expanded={showAllOptions} onClick={() => setShowAllOptions(!showAllOptions)}>
+            {showAllOptions ? 'Show fewer versions' : 'Compare all ' + options.length + ' versions'}<ChevronDown size={15}/>
+          </button>}
+          {classified.companions.map(c => <label key={c.id} className="dl-extra">
+            <input type="checkbox" checked={!!companionState[c.id]} onChange={e => setCompanionState({...companionState, [c.id]:e.target.checked})}/>
+            <span>{c.id === 'mmproj' ? 'Image / audio support' : 'Speculative decoding'}<small>{c.id === 'mmproj' ? 'Include the projector for multimodal inputs' : 'Optional speed boost for compatible apps'}</small></span>
+            <b>{c.file.size == null ? 'Unknown' : '+' + bytes(c.file.size)}</b>
+          </label>)}
+          {classified.autoMetadata.length > 0 && <p className="dl-note">{classified.autoMetadata.length} supporting {classified.autoMetadata.length === 1 ? 'file' : 'files'} included automatically</p>}
+        </> : <>
+          <input className="dl-filter" type="search" aria-label="Filter repository files" placeholder="Filter files…" value={query} onChange={event => setQuery(event.target.value)}/>
+          <div className="dl-list">
+            {files.length === 0 && <p>No matching files.</p>}
+            {files.map(file => <label className="dl-file" key={file.name}><input type="checkbox" checked={chosen.includes(file.name)}
+              onChange={event => setChosen(event.target.checked ? [...chosen, file.name] : chosen.filter(name => name !== file.name))}/>
+              <span>{file.name}</span><b>{file.size == null ? 'Unknown' : bytes(file.size)}</b></label>)}
+          </div>
+          <p className="dl-note">For split models, select every part and any required companion files.</p>
+        </>}
+      </>}
+      <div className="dl-path">
+        <FolderOpen size={18}/><span>Save to</span><strong>{ready ? localPath(root) : 'No folder selected'}</strong>
+        {!roots.length ? <button onClick={onFolders}>Add folder</button> : (roots.length > 1 || !ready) && <button aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}>{foldersOpen ? 'Done' : 'Change'}</button>}
+      </div>
+      {foldersOpen && <div className="dl-list">{roots.map(f => <button className="dl-file" key={f.path} onClick={()=>{ setRoot(f.path); setFoldersOpen(false); }}>
+        <FolderOpen size={16}/><span>{localPath(f.path)}</span>{root === f.path && <Check size={16}/>}
+      </button>)}</div>}
+      {error && <div className="modal-error" role="alert">{error}</div>}
+    </div>
+    {data && <footer className="modal-footer">
+      <div aria-live="polite"><span>Total download · {effectiveSelection.length} {effectiveSelection.length === 1 ? 'file' : 'files'}</span>
+        <strong>{unknown ? 'Size unknown' : bytes(effectiveBytes)}</strong></div>
+      <button disabled={!effectiveSelection.length || !ready || busy || catalog.offline} onClick={queue}>{busy ? <LoaderCircle className="spin" size={17}/> : <ArrowDownToLine size={17}/>} Download</button>
+    </footer>}
+  </Modal>;
+}
+
+function timeLeft(seconds: number) {
+  const s = Math.ceil(seconds);
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm ' + s % 60 + 's';
+  return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm';
+}
+
+export function TransferList({ items, report, refresh, onNew }: { onNew: () => void; items: Transfer[]; report: (message: string, error?: boolean) => void; refresh: () => void }) {
+  const [expanded, setExpanded] = useState<string>();
+  const [confirm, setConfirm] = useState<Transfer[]>();
+  const [busy, setBusy] = useState(false);
+  async function act(command: 'transfer_action' | 'remove_transfers', jobs: Transfer[], options: Record<string, boolean>) {
+    setBusy(true);
+    try {
+      await invoke(command, { ids: jobs.map(job => job.id), ...options });
+      refresh();
+      setConfirm(undefined);
+    } catch (error) {
+      report(String(error), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const groups = [...groupFiles(items, transferGroupKey)];
+  const history = groups.filter(([,jobs]) => jobs.every(job => job.state === 'complete'));
+  const completed = history.flatMap(([,jobs]) => jobs);
+  const current = groups.filter(([,jobs]) => jobs.some(job => job.state !== 'complete'))
+    .sort(([,a],[,b]) => Number(b.some(isActiveTransfer)) - Number(a.some(isActiveTransfer)));
+
+  function card([key, jobs]: [string, Transfer[]]) {
+    const {repo, root} = jobs[0];
+    const [owner, name = repo] = repo.split('/');
+    const pending = jobs.filter(job => job.state !== 'complete');
+    const active = pending.filter(isActiveTransfer);
+    const running = active.filter(job => job.state === 'running');
+    const failed = pending.filter(job => job.state === 'failed');
+    const paused = pending.length - active.length - failed.length;
+    const complete = !pending.length;
+    const sizes = jobs.map(job => job.total ?? job.file.size ?? (job.state === 'complete' ? job.received : null));
+    const total = sizes.includes(null) ? null : sizes.reduce<number>((n,s) => n + (s ?? 0),0);
+    const received = jobs.reduce((n,j,i) => n + (j.state === 'complete' ? sizes[i] ?? j.received : j.received),0);
+    const speed = running.reduce((n,j) => n + j.speed,0);
+    const checking = running.length > 0 && running.every(j => j.received === (j.total ?? j.file.size) && !j.speed);
+    const eta = total != null && total > received && speed > 0 && !failed.length && !paused
+      ? timeLeft((total - received) / speed) : '—';
+    const percent = total ? Math.min(100, received * 100 / total) : null;
+    const status = checking ? 'Verifying' : running.length ? 'Downloading' : active.length ? 'Queued' : failed.length ? 'Needs attention' : 'Paused';
+    const open = expanded === key;
+    const toggle = () => setExpanded(open ? undefined : key);
+    return <section className={complete ? 'tx-history' : 'tx-card'} key={key} aria-label={repo}>
+      <div className="tx-head">
+        <ModelLogo model={{title:name, facts:{organization:owner}}}/>
+        <button className="tx-name" aria-expanded={open} onClick={toggle}>
+          <strong>{name}</strong><span>{owner} · {jobs.length} {jobs.length === 1 ? 'file' : 'files'} <ChevronDown size={14}/></span>
+        </button>
+        {complete ? <>
+          <b><CircleCheck size={16}/>{bytes(received)}</b>
+          <button className="tx-icon" aria-label={'Clear ' + repo + ' from history'} disabled={busy} onClick={() => void act('remove_transfers',jobs,{cancel:false})}><X size={17}/></button>
+        </> : <div className="tx-buttons">
+          <button disabled={busy} onClick={() => void act('transfer_action',active.length ? active : pending,{pause:!!active.length})}>
+            {active.length ? <Pause size={15}/> : <Play size={15}/>}
+            {active.length ? 'Pause' : failed.length === pending.length ? 'Retry' : 'Resume'}
+          </button>
+          <button disabled={busy} onClick={() => setConfirm(pending)}>Cancel</button>
+        </div>}
+      </div>
+      {!complete && <>
+        <div className={running.length ? "tx-stats" : "tx-stats tx-rest"}>
+          <div><span><ArrowDownToLine/>Downloaded</span><strong>{bytes(received)}</strong> <small>{total != null ? 'of ' + bytes(total) : 'Total unknown'}</small></div>
+          {running.length > 0 && <><div><span><Gauge/>Speed</span><strong>{speed ? bytes(speed) : '—'}</strong>{speed > 0 && <small>/s</small>}</div>
+          <div><span><Clock/>Time left</span><strong>{eta}</strong></div></>}
+        </div>
+        <div className="tx-track" role="progressbar" aria-label={'Download progress for ' + name} aria-valuenow={percent == null ? undefined : Math.floor(percent)}>
+          <div className={percent == null && running.length ? 'tx-pulse' : ''} style={{width:(percent ?? 0)+'%',backgroundColor:active.length ? undefined : '#88888f'}}/>
+        </div>
+        <div className="tx-status"><span>{status}{active.length > 0 && paused > 0 && ' · '+paused+' paused'}</span>
+          {percent != null && <b>{percent > 0 && percent < 1 ? '<1' : Math.floor(percent)}%</b>}
+        </div>
+        {failed.length > 0 && <button className="tx-error" aria-expanded={open} onClick={toggle}>
+          {failed.length} {failed.length === 1 ? 'file failed' : 'files failed'} · {open ? 'Hide details' : 'Review files'}<ChevronDown size={15}/>
+        </button>}
+      </>}
+      {open && <div className="tx-files">
+        <p><FolderOpen size={15}/>{localPath(root)}</p>
+        {jobs.map((job,i) => <div className="tx-file" key={job.id}>
+          <div><strong>{job.file.name}</strong><span>{job.state} · {bytes(job.state === 'complete' ? sizes[i] ?? job.received : job.received)}{job.state !== 'complete' && sizes[i] != null && ' of ' + bytes(sizes[i]!)}</span>
+          {job.error && <Issue>{job.error}</Issue>}</div>
+          {job.state !== 'complete' && <>
+            <button className="tx-icon" aria-label={(isActiveTransfer(job) ? 'Pause ' : 'Resume ') + job.file.name} disabled={busy}
+              onClick={() => void act('transfer_action', [job], {pause:isActiveTransfer(job)})}>{isActiveTransfer(job) ? <Pause size={15}/> : <Play size={15}/>}</button>
+            <button className="tx-icon" aria-label={'Cancel '+job.file.name} disabled={busy} onClick={() => setConfirm([job])}><X size={16}/></button>
+          </>}
+        </div>)}
+      </div>}
+    </section>;
+  }
+  return <div className="tx-page">
+    <header><h1>Downloads</h1>{items.length > 0 && <button className="tx-new" onClick={onNew}><Plus size={17}/>New download</button>}</header>
+    {!items.length && <div className="tx-empty"><ArrowDownToLine size={32}/><h2>No downloads yet</h2>
+      <p>Choose a model from Hugging Face to save to your library.</p>
+      <button className="tx-new" onClick={onNew}><Plus size={17}/>New download</button></div>}
+    {current.map(card)}
+    {history.length > 0 && <div className="tx-done">
+      <header><h2>Completed</h2><button disabled={busy} onClick={() => void act('remove_transfers', completed, {cancel:false})}>Clear completed</button></header>
+      {history.map(card)}
+    </div>}
+    {confirm && <Modal className="tx-confirm" title="Cancel download?" onClose={() => { if (!busy) setConfirm(undefined); }}>
+      <div className="modal-body"><p>This stops {confirm.length === 1 ? 'the selected file' : `${confirm.length} files`} and discards partial download data where possible. Completed files stay in your library.</p></div>
+      <footer className="modal-footer"><button className="button secondary" disabled={busy} onClick={() => setConfirm(undefined)}>Keep downloading</button>
+        <button className="button danger-button" disabled={busy} onClick={() => void act('remove_transfers', confirm, { cancel: true })}>Cancel download</button></footer>
+    </Modal>}
+  </div>;
+}
+
+
+
+

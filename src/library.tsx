@@ -1,0 +1,112 @@
+import { useState, type ReactNode } from 'react';
+import { Box, CalendarDays, Archive, FileBox, FolderOpen, CircleHelp, Cpu, Database, FolderPlus, Layers3, ScanSearch } from 'lucide-react';
+import { ModelArt } from './art';
+import { ModelLogo } from './model-logo';
+import { bytes, count, parameterLabel, term, text, type Model } from './types';
+
+export function Empty({ title, description, action, art = false }: {
+  title: string; description: string; action?: ReactNode; art?: boolean;
+}) {
+  return <div className={`empty-pane ${art ? 'empty-art' : ''}`}>
+    {art ? <div className="empty-visual"><ModelArt mode="empty" /><span className="empty-orbit-icon"><Layers3 size={28} strokeWidth={1.5}/></span></div>
+      : <div className="empty-icon"><ScanSearch size={25} strokeWidth={1.55}/></div>}
+    <div className="empty-copy"><h2>{title}</h2><p>{description}</p>{action}</div>
+  </div>;
+}
+
+export function FactSummary({ model, full = false }: { model: Model; full?: boolean }) {
+  const { facts, variants } = model;
+  const complete = variants.find(variant => !variant.missing && variant.size > 0);
+  const memory = complete ? `≈ ${bytes(complete.size)} for weights` : 'Unknown';
+  const fields = [
+    ['Input', text(facts.inputs)], ['Output', text(facts.outputs)],
+    ['Context window', facts.context ? `${count(facts.context)} tokens` : 'Unknown'],
+    ['License', text(facts.license)], ['Model type', text(facts.kind)],
+    ['Memory estimate', memory]
+  ];
+  return <>
+    {full && <dl className="fact-summary fact-top">
+      <div><dt>Architecture</dt><dd>{text(facts.architecture)}</dd></div>
+      <div><dt>Family</dt><dd>{text(facts.family)}</dd></div>
+      <div><dt>Parameters</dt><dd title={facts.elements && !facts.parameters ? 'Approximation from tensor shapes' : undefined}>{parameterLabel(facts)}</dd></div>
+      <div><dt>Quantization</dt><dd>{text(facts.quantization)}</dd></div>
+    </dl>}
+    {full && facts.parameterNote && <p className="subtle memory-note">{facts.parameterNote}</p>}
+    <dl className="fact-summary">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {full && complete && <p className="subtle memory-note">Weights-only estimate for {complete.quantization || complete.format}. Runtime and context overhead vary.</p>}
+  </>;
+}
+
+export function ModelDescription({ model, compact = false }: { model: Model; compact?: boolean }) {
+  const { facts } = model;
+  return <div className={compact ? 'model-description compact-description' : 'model-description'}>
+    <p>{facts.description || 'No model description is available.'}</p>
+    {([['Intended use', facts.uses], ['Strengths', facts.strengths], ['Limitations', facts.limitations]] as const).map(([label, value]) =>
+      <p key={label}><strong>{label}</strong><span>{value || 'Unknown'}</span></p>
+    )}
+  </div>;
+}
+
+export function CapabilityTags({ model, limit = 2 }: { model: Model; limit?: number }) {
+  const tags = [...new Set([...(model.facts.capabilities || []), ...model.profile.tags].map(term))];
+  return <div className="tags">{tags.length
+    ? tags.slice(0, limit).map(tag => <span key={tag} className="tag" title={tag}>{tag}</span>)
+    : <span className="tag unknown-tag">Unknown capability</span>}
+    {tags.length > limit && <span className="tag more-tag">+{tags.length - limit}</span>}
+  </div>;
+}
+
+export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantize, onReveal }: {
+  model: Model; list: boolean; selected: boolean; onFiles: () => void; onArchive: () => void; onQuantize?: () => void; onReveal: (path: string) => void;
+}) {
+  const [variantId, setVariantId] = useState('');
+  const variant = model.variants.find(item => item.id === variantId) || model.variants[0];
+  const org = model.creator || model.facts.organization || 'Unknown publisher';
+  const canQuantize = model.files.some(file => file.format === 'GGUF');
+  const precision = model.variants.length === 1 ? text(model.facts.quantization) :
+    <select aria-label={`Variant for ${model.title}`} value={variant.id} onChange={e => setVariantId(e.target.value)}>
+      {model.variants.map(item => <option key={item.id} value={item.id}>{text(item.quantization)} · {item.format}</option>)}
+    </select>;
+  const actions = <div className="inline-actions" role="group" aria-label={`Actions for ${model.title}`}>
+    <button aria-label="Open file location" onClick={() => onReveal(variant.files[0].path)}>
+      <FolderOpen size={16}/><span>Path</span>
+    </button>
+    <button aria-label="Archive" onClick={onArchive}><Archive size={15}/><span>Archive</span></button>
+    {canQuantize && onQuantize && <button aria-label="Quantize" onClick={onQuantize}><Cpu size={15}/><span>Quantize</span></button>}
+    <button aria-label="Files" onClick={onFiles}><FileBox size={15}/><span>Files</span></button>
+  </div>;
+  return <article className={`${list ? 'model-row' : 'model-card'} inline-tile ${selected ? 'model-selected' : ''}`}>
+    {list ? <>
+      <div className="row-title"><span className="row-art"><ModelLogo model={model}/></span>
+        <div><strong>{model.title}</strong><span>{org} · {variant.format}</span></div>
+      </div>
+      <div className="row-field">{parameterLabel(model.facts)}</div>
+      <div className="row-field">{precision}</div>
+      <div className="row-field">{bytes(model.size)}</div>
+      <div className="row-field family-cell">{text(model.facts.family)}</div>
+      <CapabilityTags model={model} limit={1}/>
+      {actions}
+    </> : <>
+      <div className="card-banner"><ModelLogo model={model}/></div>
+      <div className="card-body">
+        <h3>{model.title}</h3>
+        <span className="card-org">{org}</span>
+        {actions}
+      </div>
+      <div className="card-footer"><div className="card-stats">
+        <span><Box size={20} strokeWidth={1.65}/>{parameterLabel(model.facts)}</span>
+        <span>{precision}</span><strong>{bytes(model.variants.length > 1 ? variant.size : model.size)}</strong>
+      </div></div>
+    </>}
+  </article>;
+}
+
+
+export function FolderAction({ onClick }: { onClick: () => void }) {
+  return <button className="button primary" onClick={onClick}><FolderPlus size={16}/> Add library folder</button>;
+}
+
+export const dateLabel = (epoch: number) => new Date(epoch).toLocaleDateString(undefined, { dateStyle: 'medium' });
+export const LabelDate = ({ value }: { value: number }) => <span className="inline-label"><CalendarDays size={14}/>{dateLabel(value)}</span>;
+export const Issue = ({ children }: { children: ReactNode }) => <p className="notice"><CircleHelp size={15}/><span>{children}</span></p>;
+

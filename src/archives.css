@@ -1,0 +1,135 @@
+.reference-workspace .archive-layout {
+  max-width: 1210px; margin: auto; color: #f5f4f4; display: grid; gap: 24px;
+  grid-template-columns: minmax(0,1fr); font-variant-numeric: tabular-nums;
+}
+.archive-header,.archive-header>div,.archive-path,.archive-path button,.archive-kicker,.archive-copy h2,
+.archive-copy small,.archive-records h2,.archive-job-head h2,.archive-row summary,.compression-choice {
+  display:flex;align-items:center;gap:10px;
+}
+.archive-header,.compression-choice { justify-content: space-between; flex-wrap:wrap; }
+.archive-header h1 {font-size:26px;letter-spacing:-.8px;font-weight:620}
+.reference-workspace :is(.archive-layout,.archive-picker) .button {
+  border-radius:10px;min-height:37px;padding:0 14px;font-size:13px;gap:7px;font-weight:570;
+  color:#efefef;background:#19191b;border:1px solid #363639;transition:background .16s,border-color .16s,transform .16s;
+}
+.reference-workspace :is(.archive-layout,.archive-picker) .button:hover {background:#252528;border-color:#565659}
+.reference-workspace :is(.archive-layout,.archive-picker) .button.primary {
+  background:#f04b50;border-color:#ff696b;color:#190304;box-shadow:inset 0 1px #ffffff23,0 4px 16px #da0c171c;
+}
+.reference-workspace :is(.archive-layout,.archive-picker) .button.primary:hover {background:#ff686b;transform:translateY(-1px)}
+.archive-hero,.archive-layout .archive-job-card,.archive-layout .archive-row {
+  border:1px solid #303033;border-radius:20px;overflow:hidden;background:#101011;
+}
+.archive-stage {
+  position:relative;display:flex;align-items:center;min-height:clamp(234px,25cqw,284px);
+  background:radial-gradient(ellipse 38% 95% at 77% 60%,#51091350,transparent),linear-gradient(115deg,#171719,#0c0c0e);
+}
+.archive-copy {position:relative;padding:24px clamp(22px,3.2cqw,46px);width:53%}
+.archive-kicker {color:#ff8589;font-weight:600;font-size:12px;letter-spacing:.5px}
+.archive-copy h2 {font-size:clamp(26px,3.3cqw,42px);line-height:1.1;letter-spacing:-.045em;font-weight:630;margin:14px 0 10px;flex-wrap:wrap}
+.archive-copy small {color:#ff7d81;font-size:16px;letter-spacing:0;gap:3px}
+.archive-copy p {font-size:14px;line-height:1.55;color:#b1b1b7;max-width:395px;overflow-wrap:anywhere}
+.archive-copy .button.primary {margin-top:22px;min-height:41px;padding-inline:18px}
+.archive-art {position:absolute;right:1%;width:48%;height:100%;touch-action:pan-y}
+.archive-measure {max-width:390px;height:14px;background:#38383b;mask:repeating-linear-gradient(90deg,black 0 4px,transparent 4px 7px);margin:22px 0 10px}
+.archive-measure i {position:relative;overflow:hidden;display:block;height:100%;background:#ff5b5e;transition:width .4s}
+.archive-path {padding:13px clamp(18px,3.2cqw,46px);border-top:1px solid #29292c;color:#aaaab0;font-size:13px}
+.archive-path span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.archive-path svg,.archive-path button {flex:none}
+.archive-path button {margin-left:auto;gap:7px;color:#e4e4e6;padding:5px 0}
+.archive-path button:hover,.archive-layout .text-button:hover {color:#ff8588}
+.archive-layout .text-button {color:#d2d1d5}
+.archive-records h2,.archive-job-head h2 {font-size:18px;font-weight:600;letter-spacing:-.35px}
+.archive-layout .archive-job-card {padding:20px;display:grid;gap:12px;border-radius:15px}
+.archive-job-head svg {color:#ff6e73}
+.archive-job-card .subtle {overflow-wrap:anywhere;color:#bebec4}
+.archive-layout .progress-track {background:#333335;height:7px}
+.reference-workspace .archive-layout .progress-track>span {background:#ff5057;position:relative}
+.archive-records h2 span {font-size:13px;color:#99999f}
+.archive-layout .archive-list {margin-top:15px}
+.archive-layout .archive-row {display:block;padding:0;border-radius:14px;background:#101011}
+.archive-row summary {list-style:none;cursor:pointer;gap:16px;padding:17px 20px}
+.archive-row summary::-webkit-details-marker {display:none}
+.archive-row summary:hover {background:#19191b}
+.archive-row summary>svg {color:#ff7a7f;flex:none}
+.archive-row summary>svg:last-child {color:#aaa;transition:transform .2s}
+.archive-row[open] summary>svg:last-child {transform:rotate(180deg)}
+.archive-layout .archive-row-info {min-width:0;overflow-wrap:anywhere}
+.archive-layout .archive-row-meta {color:#adadb3;gap:4px 14px}
+.archive-layout .archive-row-meta strong {font-weight:550;color:#e4e4e6}
+.archive-layout .archive-row-actions {padding:13px 18px;border-top:1px solid #303033}
+.archive-layout .archive-row-actions .danger-icon {margin-left:auto;color:#ff8787}
+.archive-layout .archive-badge,.archive-picker .archive-tag,.archive-layout .archive-tag {background:#202022;border:1px solid #363639;color:#ccc}
+.archive-layout .archive-badge svg {color:#ff8589}
+.reference-workspace .archive-picker {width:min(660px,calc(100vw - 32px));border-radius:19px;background:#101011;border-color:#39393b}
+.reference-workspace .archive-picker :is(.modal-head,.modal-footer) {background:#151516;border-color:#2c2c2f;padding:15px 20px;flex-wrap:wrap}
+.archive-picker .modal-head h2 {font-size:19px}
+.archive-picker .modal-body {padding:16px 20px;gap:15px;grid-template-columns:minmax(0,1fr)}
+.archive-picker .subtle {color:#b5b5ba;font-size:13px;line-height:1.5}
+.archive-picker .archive-picker-controls {margin:0}
+.archive-picker .modal-body .archive-search {display:flex;position:relative;align-items:center;width:100%}
+.archive-search svg {position:absolute;left:13px}
+.archive-picker .modal-body .archive-search input[type=search] {padding-left:38px;background:#19191b;color:white;border:1px solid #37373a;border-radius:10px;height:39px;font-size:13px}
+.archive-picker .archive-model-list {max-height:min(32vh,300px);border:1px solid #303033;border-radius:12px}
+.archive-picker .archive-model-list .download-file {gap:12px;padding:9px 12px;border-color:#29292b;color:#efefef;font-size:14px;cursor:pointer}
+.archive-picker .download-file:hover {background:#1b1b1e}
+.archive-picker .download-file:has(:checked) {background:#291618}
+.archive-picker .download-file input {accent-color:#fa555a;width:15px;height:15px}
+.archive-picker .download-file .archive-logo {width:27px;height:27px;flex:none}
+.archive-picker .download-file small {font-size:12px;color:#bdbdc3}
+.compression-choice {font-size:14px}
+.compression-choice small {display:block;color:#aaa;font-size:12px}
+.compression-choice [role=group] {display:flex;background:#080809;border:1px solid #343436;padding:3px;border-radius:11px}
+.compression-choice button {padding:7px 13px;border-radius:8px;text-transform:capitalize;color:#aaa;font-size:13px}
+.compression-choice button[aria-pressed=true] {background:#412023;color:#ffafb1}
+.archive-picker .archive-estimate-box {background:#1a191a;border:1px solid #393638;border-radius:12px;margin:0;padding:13px}
+.archive-picker .archive-estimate-rows li {border-color:#333}
+@container (max-width:760px) {
+  .archive-copy {width:62%;padding:22px}
+  .archive-art {width:43%;right:0}
+  .archive-copy p {font-size:13px}
+  .archive-layout {gap:16px}
+}
+@container (max-width:490px) {
+  .archive-art {width:36%;opacity:.8}
+  .archive-copy {width:66%;padding:14px}
+  .archive-job-results li {flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .archive-layout,.archive-row[open] .archive-row-actions {animation:archive-enter .24s ease-out}
+  .archive-stage:has(.processing) .archive-measure i:after {content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,#fff6,transparent);animation:glint 1.6s linear infinite}
+  @keyframes archive-enter {from {opacity:0;transform:translateY(5px)}}
+  @keyframes glint {from {transform:translateX(-100%)} to {transform:translateX(100%)}}
+}
+
+.archive-compact .archive-stage {min-height:184px}
+.archive-compact .archive-copy {padding-block:22px}
+.archive-compact .archive-art {right:2%;width:40%}
+.archive-compact .archive-copy h2 {font-size:clamp(27px,3cqw,36px)}
+.archive-records h2 small {font-size:12px;font-weight:450;color:#99999f;margin-left:auto;letter-spacing:0}
+.archive-job-card .transfer-stats {flex-wrap:wrap;gap:7px 18px;font-size:13px;color:#ddd}
+.archive-picker .modal-head {border-radius:18px 18px 0 0}
+.archive-picker .modal-footer {border-radius:0 0 18px 18px}
+.archive-picker .modal-body .archive-search input[type=search]:focus {border-color:#ef5458;outline:none;box-shadow:0 0 0 2px #ff474721}
+.reference-workspace .archive-layout .archive-row-actions .archive-remove {order:1;color:#ffafaf}
+.archive-row-actions .danger-icon {order:2}
+.archive-row summary:focus-visible {outline:2px solid #ff6669;outline-offset:-3px}
+.archive-layout .archive-row-actions .danger-icon:hover {background:#38191b;color:#ff9898}
+.archive-layout .archive-job-results li {flex-wrap:wrap;overflow-wrap:anywhere}
+.archive-shortcuts {margin-top:12px}
+.archive-shortcuts button {
+  display:grid;grid-template-columns:36px minmax(0,1fr) auto auto;align-items:center;
+  width:100%;gap:16px;border-top:1px solid #242427;padding:12px 10px;text-align:left;
+}
+.archive-shortcuts button:hover {background:#111113}
+.archive-shortcuts .model-logo {width:32px;height:32px}
+.archive-shortcuts strong,.archive-shortcuts small {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.archive-shortcuts strong {font-size:14px;font-weight:560}
+.archive-shortcuts small {font-size:12px;color:#aaaab1;margin-top:3px}
+.archive-shortcuts button>span:nth-last-child(2) {font-size:13px;color:#ccc}
+.archive-shortcuts button>span:last-child {display:flex;align-items:center;gap:7px;border-radius:9px;padding:8px 12px;background:#18181a;color:#ddd;font-size:13px}
+.archive-shortcuts button:hover>span:last-child {color:#ff9999;background:#34191d}
+@container (max-width:550px) {
+  .archive-shortcuts button {gap:8px;padding-inline:2px}
+  .archive-shortcuts button>span:last-child {font-size:0;gap:0}
+}

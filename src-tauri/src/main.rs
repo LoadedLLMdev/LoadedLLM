@@ -12,6 +12,7 @@ mod quantize;
 mod scanner;
 mod secure_fs;
 mod transfers;
+mod updates;
 #[cfg(test)]
 mod verification;
 
@@ -940,17 +941,46 @@ fn quant_clear_job(state: AppLibrary<'_>) {
     quantize::clear_job(state.inner());
 }
 
+#[cfg(target_os = "macos")]
+fn show_mac_window(window: &WebviewWindow) -> tauri::Result<()> {
+    // Use logical points, excluding the menu bar and Dock. Size the content
+    // before showing the window so the default frame never flashes onscreen.
+    if let Ok(Some(screen)) = window.current_monitor() {
+        let area = screen.work_area();
+        let scale = screen.scale_factor();
+        let size = area.size.to_logical::<f64>(scale);
+        let origin = area.position.to_logical::<f64>(scale);
+        let width = (size.width * 0.72).max(850.0).min(size.width - 32.0);
+        let height = (size.height * 0.70 - 28.0).max(520.0).min(size.height - 64.0);
+        window.set_size(tauri::LogicalSize::new(width.round(), height.round()))?;
+        let frame = window.outer_size()?.to_logical::<f64>(scale);
+        window.set_position(tauri::LogicalPosition::new(
+            (origin.x + (size.width - frame.width) / 2.0).round(),
+            (origin.y + (size.height - frame.height) / 2.0).round(),
+        ))?;
+    }
+    window.show()
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::UpdateLock::default())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let directory = app.path().app_local_data_dir()?;
             let library = Library::open(directory).map_err(std::io::Error::other)?;
             library::watcher(&library);
             app.manage(library);
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                show_mac_window(&window)?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_update,
+            updates::install_update,
             catalog,
             transfer_list,
             scan,

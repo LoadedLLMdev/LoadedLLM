@@ -1,6 +1,6 @@
 [package]
 name = "loadedllm"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 description = "A local AI model library, lossless archiver, and offline quantizer"
 license = "MIT"
@@ -25,6 +25,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 url = "=2.5.9"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "limits"] }
 getrandom = "0.3"
+tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation", "Win32_System_WindowsProgramming"] }

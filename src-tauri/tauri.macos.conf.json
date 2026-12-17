@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [{
+      "label": "main", "title": "LoadedLLM", "width": 960, "height": 600,
+      "minWidth": 820, "minHeight": 500, "decorations": true, "visible": false,
+      "center": true, "theme": "Dark", "backgroundColor": "#030303"
+    }]
+  },
+  "bundle": {
+    "icon": ["icons/mac.icns", "icons/mac.png"],
+    "macOS": {
+      "dmg": {
+        "background": "icons/installer.png",
+        "windowSize": { "width": 640, "height": 400 },
+        "appPosition": { "x": 160, "y": 190 },
+        "applicationFolderPosition": { "x": 480, "y": 190 }
+      }
+    }
+  }
+}

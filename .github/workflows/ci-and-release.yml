@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check:
@@ -40,10 +40,10 @@ jobs:
         run: npm run build
 
       - name: Run llma lossless compression tests
-        run: cargo test --manifest-path llma/Cargo.toml
+        run: cargo test --locked --manifest-path llma/Cargo.toml
 
       - name: Check Tauri backend
-        run: cargo check --manifest-path src-tauri/Cargo.toml --features custom-protocol
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
 
   release:
     name: Release (${{ matrix.platform }})
@@ -81,18 +81,72 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build & upload Tauri installer
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: LoadedLLM ${{ github.ref_name }}
-          releaseBody: |
-            ## LoadedLLM ${{ github.ref_name }}
+      - name: Check release version
+        shell: bash
+        run: |
+          node -e "if ('v'+require('./src-tauri/tauri.conf.json').version !== process.env.GITHUB_REF_NAME) throw new Error('Tag must match the app version')"
 
-            - **Windows:** Download and run the `.exe` setup installer.
-            - **macOS (Apple Silicon M1–M4):** Download the `.dmg`, drag **LoadedLLM** to Applications, then **right-click → Open** on first launch (unsigned open-source build).
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+      - name: Build installer
+        run: npm run tauri -- build ${{ matrix.args }} --ci -- --locked
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+
+      - name: Package the verified app from the disk image
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          mkdir packages
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg packages/LoadedLLM-Apple-Silicon.dmg
+          hdiutil verify packages/*.dmg
+          mountpoint=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" packages/*.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          app="$mountpoint/LoadedLLM.app"
+          test -s "$mountpoint/.DS_Store"
+          test -s "$mountpoint/.background/installer.png"
+          test "$(readlink "$mountpoint/Applications")" = /Applications
+          lipo "$app/Contents/MacOS/loadedllm" -verify_arch arm64
+          codesign --verify --deep --strict --verbose "$app"
+          COPYFILE_DISABLE=1 tar -czf packages/LoadedLLM.app.tar.gz -C "$mountpoint" LoadedLLM.app
+
+      - name: Stage Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir packages
+          cp src-tauri/target/release/bundle/nsis/*.exe packages/LoadedLLM-Windows-x64-setup.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.platform }}
+          if-no-files-found: error
+          compression-level: 0
+          path: packages/
+
+  publish:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: packages
+          merge-multiple: true
+      - name: Publish test installers and verify downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd packages
+          sha256sum LoadedLLM-Apple-Silicon.dmg LoadedLLM.app.tar.gz LoadedLLM-Windows-x64-setup.exe | tee SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --prerelease --title "LoadedLLM $TAG" --notes "Install the DMG on Apple Silicon or the setup EXE on Windows x64. The tar.gz is for the in-app updater. Mac builds are ad hoc signed and not notarized. Windows installers have no publisher signature. Back up your library before testing." *.dmg *.tar.gz *.exe SHA256SUMS.txt
+          mkdir ../download
+          gh release download "$TAG" --dir ../download
+          cd ../download
+          sha256sum -c SHA256SUMS.txt

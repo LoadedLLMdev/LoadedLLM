@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ArrowDownToLine, Archive, CircleAlert, CircleCheck, Compass,
@@ -46,6 +46,8 @@ function matchesCategory(model: Model, category: Category) {
       || /^(?:llama|qwen|(?:med)?gemma|mistral|mixtral|deepseek|phi|gpt|lfm|inkling|(?:ternary[- ]?)?bonsai)/i.test(facts.architecture || model.title);
   }
 }
+
+const nativeMac = isTauri() && navigator.userAgent.includes('Macintosh');
 
 function TitleBar() {
   const native = () => getCurrentWindow();
@@ -191,8 +193,8 @@ function App() {
   const driveInfo = driveName && catalog.drives?.[driveName];
   const driveRatio = driveInfo && driveInfo.total > 0 ? 100 * (driveInfo.total - driveInfo.free) / driveInfo.total : 0;
 
-  return <div className={`app-shell reference-workspace ${compact ? 'sidebar-compact' : ''}`}>
-    <TitleBar/>
+  return <div className={`app-shell reference-workspace ${nativeMac ? 'native-mac' : ''} ${compact ? 'sidebar-compact' : ''}`}>
+    {nativeMac ? <div aria-hidden="true"/> : <TitleBar/>}
     <div className="app-workspace" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <nav className="sidebar" aria-label="Library navigation">
         <button type="button" className="nav-collapse" onClick={() => { setCompact(!compact); localStorage.setItem('sidebar', !compact ? 'compact' : 'expanded'); }}

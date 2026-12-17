@@ -233,6 +233,14 @@ export function bytes(size: number) {
   return `${value.toLocaleString(undefined, { maximumFractionDigits: power && value < 10 ? 2 : power ? 1 : 0 })} ${units[power]}`;
 }
 
+export function throughput(bps: number) {
+  if (bps >= 100 * 1024 * 1024) {
+    const gb = bps / 1024 ** 3;
+    return `${gb.toLocaleString(undefined, { minimumFractionDigits: gb < 10 ? 2 : 1, maximumFractionDigits: gb < 10 ? 2 : 1 })} GB/s`;
+  }
+  return `${bytes(bps)}/s`;
+}
+
 export function count(value?: number | null) {
   if (value == null) return unknown;
   return Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
@@ -277,7 +285,14 @@ function folderRole(folder: string) {
 export function companionRole(file: LocalFile) {
   if (/^mmproj[-_.]/i.test(file.filename)) return 'Vision projector';
   if (/^(?:dspark|dflash|mtp)[-_.]/i.test(file.filename) || file.facts.architecture?.toLowerCase() === 'dflash') return 'Speculative drafter';
+  if (/^imatrix(?:[-_.].*)?$/i.test(file.filename) || /[-_.]imatrix\.gguf$/i.test(file.filename)) return 'Importance matrix';
   return folderRole(parentFolder(file.path));
+}
+
+function filenameQuant(filename: string) {
+  const stem = filename.replace(/\.[^.]+$/, '').replace(/[-_.]\d{1,5}-of-\d{1,5}$/i, '');
+  const match = stem.match(/[-_.]((?:UD-)?(?:IQ[1-8][A-Z0-9_]*|Q[1-8][A-Z0-9_]*(?:-XL)?)|TQ[12]_[01]|MXFP4(?:_MOE)?|NVFP4|INT[48]|AWQ|GPTQ)$/i);
+  return match ? match[1].toUpperCase() : null;
 }
 
 function componentParent(file: LocalFile) {
@@ -328,9 +343,13 @@ export function group(files: LocalFile[], profiles: Catalog['profiles'], remotes
     const variants: Variant[] = [...groupFiles(items, file => file.variant)].map(([variantId, parts]) => {
       const ordered = parts.slice().sort((a, b) => (a.shard?.[0] || 0) - (b.shard?.[0] || 0));
       const total = Math.max(...ordered.map(file => file.shard?.[1] || 1));
+      const rawQuant = ordered.find(file => file.facts.quantization)?.facts.quantization;
+      const fileQuant = ordered.map(file => filenameQuant(file.filename)).find(Boolean) || null;
+      const quantization = fileQuant && (!rawQuant || /^(?:BF16|F16|F32|FP16|FP32)$/i.test(rawQuant) || fileQuant.startsWith('UD-'))
+        ? fileQuant : rawQuant;
       return {
         id: variantId, files: ordered, format: ordered[0].format,
-        quantization: ordered.find(file => file.facts.quantization)?.facts.quantization,
+        quantization,
         size: ordered.reduce((sum, file) => sum + file.size, 0),
         missing: Math.max(0, total - new Set(ordered.map(file => file.shard?.[0] || 1)).size)
       };

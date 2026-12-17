@@ -164,7 +164,16 @@ impl Scan<'_> {
             } else {
                 let (mut facts, repo, mut metadata, issue) = formats::extract(file, format, config);
                 let (group, title, variant, shard, quant) = identity(&path, format);
-                if facts.quantization.is_none() && quant.is_some() {
+                let prefer_filename_quant = quant.as_deref().is_some_and(|q| {
+                    let q_is_quant = !matches!(q, "BF16" | "F16" | "F32" | "FP16" | "FP32");
+                    match facts.quantization.as_deref() {
+                        None => true,
+                        Some(f) if q_is_quant && matches!(f, "BF16" | "F16" | "F32" | "FP16" | "FP32") => true,
+                        Some(_) if q.starts_with("UD-") => true,
+                        _ => false,
+                    }
+                });
+                if prefer_filename_quant {
                     metadata.insert("loadedllm.quantization_source".into(), "Filename".into());
                     facts.quantization = quant;
                 }

@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  ArrowDownToLine, Archive, ChevronDown, CircleAlert, CircleCheck, Compass,
+  ArrowDownToLine, Archive, CircleAlert, CircleCheck, Compass,
   FolderPlus, Grid2X2, HardDrive, Layers3, List,
   LoaderCircle, Minus, PanelLeftClose, PanelLeftOpen, Search, Settings, Square, X
 } from 'lucide-react';
@@ -14,9 +14,10 @@ import appIcon from './assets/app-icon.png';
 import { DownloadModel, TransferList } from './panels';
 import { ModelFiles } from './model-files';
 import { QuantizeModal, type QuantTarget } from './quantize-modal';
-import { basename, bytes, drive, emptyCatalog, group, isActiveTransfer, term, text, transferGroupKey, type ArchiveOverview, type Catalog, type Model, type Transfer } from './types';
+import { basename, bytes, drive, emptyCatalog, group, isActiveTransfer, transferGroupKey, type ArchiveOverview, type Catalog, type Model, type Transfer } from './types';
 import './style.css';
 import './workspace.css';
+import { SortMenu } from './sort-menu';
 import './archives.css';
 import './quantize.css';
 import './download.css';
@@ -33,16 +34,7 @@ const navigation = [
 ];
 const categories = ['LLMs', 'Text-to-Image', 'Audio', 'Quantized'] as const;
 type Category = typeof categories[number];
-const defaultFilters = { format: '', capability: '', architecture: '', quantization: '', size: '', date: '' };
-type Filters = typeof defaultFilters;
 type ToastMessage = { message: string; error?: boolean };
-const sizeFilters = [
-  { id: 'small', label: 'Under 1 GB', min: 0, max: 1024 ** 3 },
-  { id: 'medium', label: '1 to 5 GB', min: 1024 ** 3, max: 5 * 1024 ** 3 },
-  { id: 'large', label: '5 to 20 GB', min: 5 * 1024 ** 3, max: 20 * 1024 ** 3 },
-  { id: 'huge', label: '20 GB or more', min: 20 * 1024 ** 3, max: Infinity }
-];
-
 function matchesCategory(model: Model, category: Category) {
   const { facts } = model;
   const signals = [...(facts.capabilities || []), ...model.profile.tags, facts.inputs, facts.outputs].join(' ').toLowerCase();
@@ -79,8 +71,6 @@ function App() {
   const [layout, setLayout] = useState(() => localStorage.getItem('layout') === 'list' ? 'list' : 'grid');
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('recent');
-  const [filters, setFilters] = useState<Filters>(defaultFilters);
-  const [showFilters, setShowFilters] = useState(false);
   const [selected, setSelected] = useState<string>();
   const [category, setCategory] = useState<Category | ''>('LLMs');
 
@@ -93,7 +83,6 @@ function App() {
   const revision = useRef(0);
   const connectedRef = useRef(false);
   const search = useRef<HTMLInputElement>(null);
-  const filterControl = useRef<HTMLDivElement>(null);
   const contents = useRef<HTMLElement>(null);
   const showToast = useCallback((message: string, error = false) => setToast({ message, error }), []);
   const closeDetail = useCallback(() => { setSelected(undefined); }, []);
@@ -133,27 +122,27 @@ function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) {
         event.preventDefault(); search.current?.focus(); search.current?.select();
       }
-      if (event.key === 'Escape') setShowFilters(false);
-    }
-    function dismiss(event: PointerEvent) {
-      if (!filterControl.current?.contains(event.target as Node)) setShowFilters(false);
     }
     window.addEventListener('keydown', keys);
-    window.addEventListener('pointerdown', dismiss);
-    return () => { window.removeEventListener('keydown', keys); window.removeEventListener('pointerdown', dismiss); };
+    return () => { window.removeEventListener('keydown', keys); };
   }, []);
-  useEffect(() => { contents.current?.scrollTo(0, 0); setVisibleLimit(72); }, [page, query, filters, sort, layout]);
+  useEffect(() => { contents.current?.scrollTo(0, 0); setVisibleLimit(72); }, [page, query, sort, layout]);
 
   const models = useMemo(() => group(catalog.files, catalog.profiles, catalog.remote), [catalog.files, catalog.profiles, catalog.remote]);
   const catalogWithError = catalog as Catalog & { error?: string | null };
   const downloadsActive = new Set(transfers.filter(isActiveTransfer).map(transferGroupKey)).size;
   const archiveRunning = archiveOverview?.job?.state === 'running';
+  const archivedCount = archiveOverview?.summary.modelCount ?? 0;
+  const navStatus: Record<string, string> = {
+    archives: archiveRunning ? 'In progress' : archivedCount ? `${archivedCount} archived ${archivedCount === 1 ? 'model' : 'models'}` : '',
+    downloads: downloadsActive ? `${downloadsActive} active` : ''
+  };
   const folder = page.startsWith('folder:') ? page.slice(7) : '';
   const libraryPage = !['archives', 'discover', 'downloads', 'storage', 'settings'].includes(page);
   const title = page === 'library' ? 'Models' : basename(folder);
 
   function navigate(next: string) {
-    setPage(next); setSelected(undefined); setCategory(''); setFilters(defaultFilters); setQuery(''); setShowFilters(false);
+    setPage(next); setSelected(undefined); setCategory(''); setQuery('');
   }
   async function chooseFolders() {
     setBusy('folders');
@@ -168,19 +157,12 @@ function App() {
   const scopes = useMemo(() => folder ? models.filter(model => model.files.some(file => file.root === folder)) : models, [models, folder]);
   const tags = (model: Model) => [...(model.facts.capabilities || []), ...model.profile.tags];
   const matches = useMemo(() => {
-    const range = sizeFilters.find(option => option.id === filters.size);
     const list = scopes.filter(model => {
       const searchable = [model.title, model.creator, model.repo?.id, model.facts.organization, model.facts.family, model.facts.architecture,
         model.facts.description, model.profile.notes, ...tags(model), ...model.variants.map(x => x.quantization),
         ...model.files.map(file => file.filename)].join(' ').toLocaleLowerCase();
       return deferredQuery.split(/\s+/).every(word => searchable.includes(word))
-        && (!category || matchesCategory(model, category))
-        && (!filters.format || model.variants.some(x => x.format === filters.format))
-        && (!filters.architecture || text(model.facts.architecture) === filters.architecture)
-        && (!filters.capability || (tags(model).length ? tags(model) : ['Unknown']).includes(filters.capability))
-        && (!filters.quantization || model.variants.some(x => text(x.quantization || model.facts.quantization) === filters.quantization))
-        && (!range || (model.size >= range.min && model.size < range.max))
-        && (!filters.date || Date.now() - model.added < Number(filters.date) * 86_400_000);
+        && (!category || matchesCategory(model, category));
     });
     return list.sort((a, b) => {
       if (sort === 'name') return a.title.localeCompare(b.title, undefined, { numeric: true });
@@ -189,19 +171,8 @@ function App() {
       if (sort === 'oldest') return a.added - b.added || a.title.localeCompare(b.title);
       return b.added - a.added || a.title.localeCompare(b.title);
     });
-  }, [scopes, filters, deferredQuery, sort, category]);
+  }, [scopes, deferredQuery, sort, category]);
   const activeModel = libraryPage && selected ? matches.find(model => model.id === selected) : undefined;
-  const filterCount = Object.values(filters).filter(Boolean).length;
-  const option = (values: string[]) => [...new Set(values)].sort((a, b) => a.localeCompare(b)).map(value => [value, term(value)]);
-  const filterFields = [
-    { key: 'format', label: 'Format', values: option(scopes.flatMap(model => model.variants.map(x => x.format))) },
-    { key: 'capability', label: 'Capability', values: option(scopes.flatMap(model => tags(model).length ? tags(model) : ['Unknown'])) },
-    { key: 'architecture', label: 'Architecture', values: option(scopes.map(model => text(model.facts.architecture))) },
-    { key: 'quantization', label: 'Quantization', values: option(scopes.flatMap(model => model.variants.map(x => text(x.quantization || model.facts.quantization)))) },
-    { key: 'size', label: 'File size', values: sizeFilters.map(filter => [filter.id, filter.label]) },
-    { key: 'date', label: 'Date added', values: [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['365', 'Last year']] }
-  ] as const;
-
   const [selectedDrive, setSelectedDrive] = useState('');
   const volumes = [...new Set(catalog.roots.map(root => drive(root.path)))];
   if (archiveOverview?.summary.totalPhysicalBytes) {
@@ -226,11 +197,11 @@ function App() {
           </div>
           <section className="nav-section primary-navigation" aria-label="Library views">
             {navigation.map(({ id, label, icon: Icon }) => <div className="nav-item" key={id}>
-              <button title={label} className={`nav-link ${page === id ? 'active' : ''}`} aria-current={page === id ? 'page' : undefined}
+              <button title={navStatus[id] ? `${label} · ${navStatus[id]}` : label} aria-label={label}
+                aria-description={navStatus[id] || undefined}
+                data-running={(id === 'archives' && archiveRunning) || (id === 'downloads' && downloadsActive > 0) || undefined}
+                className={`nav-link ${page === id ? 'active' : ''}`} aria-current={page === id ? 'page' : undefined}
                 onClick={() => navigate(id)}><Icon size={23} strokeWidth={1.55}/><span>{label}</span>
-                {id === 'downloads' && downloadsActive > 0 && <small>{downloadsActive}</small>}
-                {id === 'archives' && archiveRunning && <small>•••</small>}
-                {id === 'archives' && !archiveRunning && (archiveOverview?.summary.modelCount || 0) > 0 && <small>{archiveOverview?.summary.modelCount}</small>}
                 {id === 'settings' && catalog.offline && <i className="offline-indicator" title="Offline mode"/>}
               </button>
               {id === 'library' && <button className="icon-button nav-quick-add" title="Add folder" aria-label="Add folder"
@@ -259,18 +230,7 @@ function App() {
               <div className="library-toolbar">
                 <span className="library-result-count">{matches.length.toLocaleString()} {matches.length === 1 ? 'model' : 'models'}</span>
                 <div className="library-controls">
-                  <div className="filter-control" ref={filterControl}>
-                  <label className="sort-control" title="Sort models"><select value={sort} aria-label="Sort models" onChange={event => { if (event.target.value === 'filters') setShowFilters(!showFilters); else setSort(event.target.value); }}>
-                    <option value="recent">Added Date</option><option value="oldest">Oldest added</option><option value="name">Name A–Z</option>
-                    <option value="largest">Largest first</option><option value="smallest">Smallest first</option><option value="filters">Advanced filters…</option></select><ChevronDown size={13}/></label>
-                    {showFilters && <div className="filter-popover"><div><strong>Filter models</strong>
-                      <button className="text-button" onClick={() => setFilters(defaultFilters)}>Reset</button></div>
-                      {filterFields.map(({ key, label, values }) => <label key={key}>{label}
-                        <select value={filters[key]} onChange={event => setFilters({ ...filters, [key]: event.target.value })}>
-                          <option value="">Any</option>{values.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-                        </select></label>)}
-                    </div>}
-                  </div>
+                  <SortMenu value={sort} onChange={setSort}/>
                   <div className="view-switch" aria-label="Library layout">
                     <button className={layout === 'grid' ? 'active' : ''} aria-label="Grid view" title="Grid view" aria-pressed={layout === 'grid'} onClick={() => { setLayout('grid'); localStorage.setItem('layout', 'grid'); }}><Grid2X2 size={15}/></button>
                     <button className={layout === 'list' ? 'active' : ''} aria-label="List view" title="List view" aria-pressed={layout === 'list'} onClick={() => { setLayout('list'); localStorage.setItem('layout', 'list'); }}><List size={17}/></button>
@@ -291,8 +251,8 @@ function App() {
                       })}
                       onReveal={path => invoke('reveal_file', { path }).catch(error => showToast(String(error), true))}/>)}</div>
                   {matches.length > visibleLimit && <button className="button secondary show-more" onClick={() => setVisibleLimit(visibleLimit + 72)}>Show more models</button>}
-                </> : query || filterCount || category ? <Empty title="No matching models" description="Try a different search or clear your filters."
-                  action={<button className="button secondary" onClick={() => { setQuery(''); setCategory(''); setFilters(defaultFilters); }}>Clear search and filters</button>}/>
+                </> : query || (category && models.length > 0) ? <Empty title="No matching models" description="Try another search or category."
+                  action={<button className="button secondary" onClick={() => { setQuery(''); setCategory(''); }}>Clear search and category</button>}/>
                   : !catalog.roots.length && page === 'library' ? <Empty art title="Your model library starts here"
                     description="Add a folder to index the GGUF, SafeTensors, and ONNX files already on your computer." action={<FolderAction onClick={chooseFolders}/>}/>
                   : catalog.scanning ? <div className="loading"><LoaderCircle size={19} className="spin"/> Scanning library folders…</div>

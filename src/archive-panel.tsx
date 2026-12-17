@@ -9,7 +9,7 @@ import { ModelLogo } from './model-logo';
 import { Issue } from './library';
 import { Modal } from './panels';
 import {
-  bytes, localPath, text,
+  bytes, localPath, text, throughput,
   type ArchiveOverview, type ArchivedModelInfo, type EstimateSummary, type LocalFile, type Model
 } from './types';
 
@@ -352,7 +352,7 @@ export function ArchiveView({
         {job.progress.currentFile && <p className="subtle">{job.progress.currentFile}</p>}
         <div className="transfer-stats">
           <span>{bytes(job.progress.bytesDone)} / {bytes(job.progress.bytesTotal)}</span>
-          {job.progress.speedBps > 0 && <span>{bytes(job.progress.speedBps)}/s</span>}
+          {job.progress.speedBps > 0 && <span>{throughput(job.progress.speedBps)}</span>}
           {job.progress.dedupedSoFar > 0 && <span>Deduped: {bytes(job.progress.dedupedSoFar)}</span>}
           {job.progress.deltaChunksSoFar > 0 && <span>Delta chunks: {job.progress.deltaChunksSoFar}</span>}
         </div>

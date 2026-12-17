@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Box, CalendarDays, Archive, FileBox, FolderOpen, CircleHelp, Cpu, Database, FolderPlus, Layers3, ScanSearch } from 'lucide-react';
-import { ModelArt } from './art';
+import { ChoiceMenu } from './sort-menu';
 import { ModelLogo } from './model-logo';
 import { bytes, count, parameterLabel, term, text, type Model } from './types';
 
@@ -8,7 +8,7 @@ export function Empty({ title, description, action, art = false }: {
   title: string; description: string; action?: ReactNode; art?: boolean;
 }) {
   return <div className={`empty-pane ${art ? 'empty-art' : ''}`}>
-    {art ? <div className="empty-visual"><ModelArt mode="empty" /><span className="empty-orbit-icon"><Layers3 size={28} strokeWidth={1.5}/></span></div>
+    {art ? <div className="empty-visual"><span className="empty-orbit-icon"><Layers3 size={28} strokeWidth={1.5}/></span></div>
       : <div className="empty-icon"><ScanSearch size={25} strokeWidth={1.55}/></div>}
     <div className="empty-copy"><h2>{title}</h2><p>{description}</p>{action}</div>
   </div>;
@@ -61,12 +61,14 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
 }) {
   const [variantId, setVariantId] = useState('');
   const variant = model.variants.find(item => item.id === variantId) || model.variants[0];
+  const displaySize = bytes(model.variants.length > 1 ? variant.size : model.size);
   const org = model.creator || model.facts.organization || 'Unknown publisher';
   const canQuantize = model.files.some(file => file.format === 'GGUF');
   const precision = model.variants.length === 1 ? text(model.facts.quantization) :
-    <select aria-label={`Variant for ${model.title}`} value={variant.id} onChange={e => setVariantId(e.target.value)}>
-      {model.variants.map(item => <option key={item.id} value={item.id}>{text(item.quantization)} · {item.format}</option>)}
-    </select>;
+    <ChoiceMenu label={`Variant for ${model.title}`} value={variant.id} onChange={setVariantId}
+      options={model.variants.map(item => ({
+        id: item.id, label: text(item.quantization), detail: item.format, size: bytes(item.size)
+      }))}/>;
   const actions = <div className="inline-actions" role="group" aria-label={`Actions for ${model.title}`}>
     <button aria-label="Open file location" onClick={() => onReveal(variant.files[0].path)}>
       <FolderOpen size={16}/><span>Path</span>
@@ -82,7 +84,7 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
       </div>
       <div className="row-field">{parameterLabel(model.facts)}</div>
       <div className="row-field">{precision}</div>
-      <div className="row-field">{bytes(model.size)}</div>
+      <div className="row-field">{displaySize}</div>
       <div className="row-field family-cell">{text(model.facts.family)}</div>
       <CapabilityTags model={model} limit={1}/>
       {actions}
@@ -95,7 +97,7 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
       </div>
       <div className="card-footer"><div className="card-stats">
         <span><Box size={20} strokeWidth={1.65}/>{parameterLabel(model.facts)}</span>
-        <span>{precision}</span><strong>{bytes(model.variants.length > 1 ? variant.size : model.size)}</strong>
+        <span>{precision}</span><strong>{displaySize}</strong>
       </div></div>
     </>}
   </article>;

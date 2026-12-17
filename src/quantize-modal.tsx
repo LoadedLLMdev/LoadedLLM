@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useRef } from 'react';
 import { Issue } from './library';
 import { Modal } from './panels';
 import { ModelLogo } from './model-logo';
+import { bytes } from './types';
 
 export interface QuantTarget {
   title: string;
@@ -30,6 +31,9 @@ interface QuantJobStatus {
   tensorsDone: number;
   tensorsTotal: number;
   percent: number;
+  elapsedSecs?: number;
+  etaSecs?: number | null;
+  bytesWritten?: number;
   outputPath?: string | null;
   message?: string | null;
   error?: string | null;
@@ -159,7 +163,7 @@ export function QuantizeModal({
           files: target.files,
           archivedModelId: target.archivedModelId || null,
           recipeKey: recipes.recipeKey,
-          recipeName: selectedRecipe,
+          recipeName: selected?.name || selectedRecipe,
           outputDir: null,
           sourceRepo: target.repo || null,
         },
@@ -180,8 +184,18 @@ export function QuantizeModal({
     ...(recipes?.presets || []).filter(p => !(recipes?.cached || []).some(c => c.name === p.name)),
   ];
 
-  const presets = allOptions.slice().sort((a,b) => bits(a) - bits(b) || Number(b.name.includes('IQ')) - Number(a.name.includes('IQ')));
-  const index = presets.findIndex(p => p.name === selectedRecipe);
+  // Keep one best preset per bit tier (Q2 · Q3 · Q4 · Q5 · Q6 · Q8) so the dial stays clean and uncluttered.
+  const byBit = new Map<number, QuantRecipe>();
+  for (const opt of allOptions) {
+    const b = bits(opt);
+    if (b < 2 || b > 8) continue;
+    const prev = byBit.get(b);
+    if (!prev || presetPriority(opt) > presetPriority(prev)) {
+      byBit.set(b, opt);
+    }
+  }
+  const presets = [...byBit.entries()].sort((a, b) => a[0] - b[0]).map(([, opt]) => opt);
+  const index = Math.max(0, presets.findIndex(p => p.name === selectedRecipe));
   const selected = presets[index];
   const busy = fetching || starting || installing || running;
   const changing = !selected || busy || presets.length < 2;
@@ -190,7 +204,8 @@ export function QuantizeModal({
     : precision === 4 ? 'Balanced size and quality'
     : precision <= 6 ? 'Higher quality · Larger file' : 'High precision · Larger file';
   const name = (value: string) => value.replace(/[^a-zA-Z0-9._-]+/gu,'-').replace(/-+/g,'-').replace(/^[-_.]+|[-_.]+$/g,'') || 'model';
-  const output = `${name(target.title)}-${name(selectedRecipe)}.gguf`;
+  const activeName = selected?.name || selectedRecipe;
+  const output = `${name(target.title)}-${name(activeName)}.gguf`;
   function step(direction: number) {
     if (changing) return;
     setSelectedRecipe(presets[(index + direction + presets.length) % presets.length].name);
@@ -215,7 +230,13 @@ export function QuantizeModal({
         <p>{job.modelTitle} · {job.recipeName}</p>
         {running && <>
           <progress value={job.percent} max={100} aria-label="Quantization progress"/>
-          <div><span>{job.percent.toFixed(1)}%</span>{job.tensorsTotal > 0 && <span>{job.tensorsDone} / {job.tensorsTotal} tensors</span>}</div>
+          <div>
+            <span>{job.percent.toFixed(1)}%{job.tensorsTotal > 0 ? ` · ${job.tensorsDone} / ${job.tensorsTotal} tensors` : ''}</span>
+            <span>
+              {job.etaSecs != null ? `~${formatDuration(job.etaSecs)} left` : job.elapsedSecs ? `${formatDuration(job.elapsedSecs)} elapsed` : 'Starting…'}
+              {job.bytesWritten ? ` · ${bytes(job.bytesWritten)}` : ''}
+            </span>
+          </div>
         </>}
         {job.message && <p>{job.message}</p>}
         {job.error && <Issue>{job.error}</Issue>}
@@ -269,4 +290,22 @@ export function QuantizeModal({
 
 function bits(recipe: QuantRecipe) {
   return Number(recipe.name.match(/Q(\d+)/i)?.[1] || recipe.baseType.match(/Q(\d+)/i)?.[1] || 0);
+}
+
+function presetPriority(recipe: QuantRecipe) {
+  const n = recipe.name.toUpperCase();
+  let score = recipe.fromUnslothHeader ? 100 : 0;
+  if (n.includes('UD-') && n.endsWith('_XL')) score += 50;
+  else if (n.includes('UD-') && n.endsWith('_M')) score += 45;
+  else if (n.endsWith('_K_M') || n === 'Q6_K' || n === 'Q8_0') score += 40;
+  else if (n.endsWith('_K')) score += 30;
+  else if (n.includes('IQ')) score += 10;
+  return score;
+}
+
+function formatDuration(seconds: number) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }

@@ -17,7 +17,7 @@ function fixture() {
       ...[['LFM3-1.7B','LiquidAI',1700000000,3457448673,41],['LFM3-VL-2B','LiquidAI',1900000000,3833258312,40.5],
         ['Ternary-Bonsai-2.5-27B','prism-ml',26900000000,7913477243,40.2]].map(([title,organization,parameters,size,added]) => weight(title,title,`${root}\\${title}.gguf`,
           {size,added,format:'GGUF', facts:{parameters,organization,quantization:title.startsWith('LFM')?'BF16':null}}))];
-    files.push(weight('liquid','LFM3-Omni-2B',lfmPath+'\\quant\\second.gguf',{variant:'other',format:'GGUF',facts:{quantization:'Q4_K_M'}}));
+    files.push(weight('liquid','LFM3-Omni-2B',lfmPath+'\\quant\\second.gguf',{variant:'other',size:1430000000,format:'GGUF',facts:{quantization:'Q4_K_M'}}));
     files[0].added = 40.4;
     files[0].size = 4337916969;
     files[0].facts = {parameters:2200000000, organization:'LiquidAI', quantization:'BF16'};

@@ -29,7 +29,7 @@ use std::{
         Arc, LazyLock,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -55,6 +55,9 @@ pub struct QuantJobStatus {
     pub tensors_done: u64,
     pub tensors_total: u64,
     pub percent: f64,
+    pub elapsed_secs: u64,
+    pub eta_secs: Option<u64>,
+    pub bytes_written: u64,
     pub output_path: Option<String>,
     pub message: Option<String>,
     pub error: Option<String>,
@@ -765,6 +768,9 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
             tensors_done: 0,
             tensors_total: recipe.tensor_count as u64,
             percent: 0.0,
+            elapsed_secs: 0,
+            eta_secs: None,
+            bytes_written: 0,
             output_path: None,
             message: None,
             error: None,
@@ -877,10 +883,18 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
         let threads = thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(8);
+        let input_name = input_gguf
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let allow_requant = !is_high_precision_gguf_name(input_name);
         let mut cmd = Command::new(&quantizer_exe);
         cmd.creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if allow_requant {
+            cmd.arg("--allow-requantize");
+        }
         if let Some(ref im) = imatrix_path {
             cmd.arg("--imatrix").arg(im);
         }
@@ -932,7 +946,9 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
                                 }
                             }
                         }
-                    } else if !line.trim().is_empty() {
+                    } else if !line.trim().is_empty()
+                        && !line.contains("applying manual override")
+                    {
                         if let Ok(mut buf) = err_lines_bg.lock() {
                             if buf.len() >= 12 {
                                 buf.remove(0);
@@ -944,14 +960,38 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
             }
         });
 
+        let quant_started = Instant::now();
+        let mut last_tick = Instant::now();
         let status = loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = stderr_thread.join();
                 let _ = fs::remove_file(&staged_out);
+                let _ = fs::remove_dir(&quant_dir);
                 fail("Quantization cancelled.".into(), true);
                 return;
+            }
+            if last_tick.elapsed() >= Duration::from_millis(450) {
+                last_tick = Instant::now();
+                let elapsed = quant_started.elapsed().as_secs();
+                let written = fs::metadata(&staged_out).map(|m| m.len()).unwrap_or(0);
+                if let Ok(mut st) = lib.quant.try_lock() {
+                    if let Some(j) = st.job.as_mut() {
+                        j.elapsed_secs = elapsed;
+                        j.bytes_written = written;
+                        let pct = if had_restore {
+                            ((j.percent - 35.0) / 0.65).max(0.0)
+                        } else {
+                            j.percent
+                        };
+                        j.eta_secs = if pct >= 2.0 && pct < 99.5 && elapsed >= 2 {
+                            Some(((elapsed as f64) * (100.0 - pct) / pct).round() as u64)
+                        } else {
+                            None
+                        };
+                    }
+                }
             }
             match child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
@@ -1029,6 +1069,7 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
             }
             Ok(st) => {
                 let _ = fs::remove_file(&staged_out);
+                let _ = fs::remove_dir(&quant_dir);
                 let tail = last_err_lines
                     .lock()
                     .ok()

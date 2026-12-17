@@ -50,7 +50,9 @@ if ($existing) {
     $parent = @('-p', $old)
 }
 $blob = git hash-object -w $manifest
-$tree = "100644 blob $blob`tlatest.json" | git mktree
+# PowerShell pipes CRLF on Windows. Use NUL framing so CR cannot enter the filename.
+$tree = node -e 'process.stdout.write(require("node:child_process").execFileSync("git",["mktree","-z"],{input:"100644 blob "+process.argv[1]+"\tlatest.json\0"}))' $blob
+if ($LASTEXITCODE -or (git ls-tree --name-only $tree) -cne 'latest.json') { throw 'Unexpected feed filename.' }
 $commit = git commit-tree $tree @parent -m "Signed updates for LoadedLLM $version"
 if ($LASTEXITCODE -or !$commit) { throw 'Cannot create the update feed.' }
 git push origin "${commit}:$ref"

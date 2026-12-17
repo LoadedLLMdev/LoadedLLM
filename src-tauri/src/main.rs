@@ -18,11 +18,14 @@ mod verification;
 use library::{Library, View};
 use model::{display_path, valid_repo, Card, Download, Profile, Record};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::{
+    ffi::OsString,
+    os::windows::{ffi::OsStringExt, process::CommandExt},
+};
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     io::{Read, Write},
-    os::windows::{ffi::OsStringExt, process::CommandExt},
     path::PathBuf,
     process::Command,
     sync::Arc,
@@ -307,6 +310,7 @@ async fn remove_transfers(
     background(move || transfers::remove(&library, &ids, cancel)).await
 }
 
+#[cfg(windows)]
 fn explorer() -> Result<Command, String> {
     let mut path = [0u16; 32768];
     let length = unsafe {
@@ -334,10 +338,31 @@ async fn reveal_file(state: AppLibrary<'_>, path: String) -> Result<(), String> 
         if target.contains('"') || target.chars().any(|c| c.is_control()) {
             return Err("Unsupported characters in file path.".into());
         }
-        explorer()?
-            .raw_arg(format!("/select,\"{target}\""))
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            explorer()?
+                .raw_arg(format!("/select,\"{target}\""))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open")
+                .arg("-R")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let parent = std::path::Path::new(&target)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("/"));
+            Command::new("xdg-open")
+                .arg(parent)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     })
     .await
@@ -347,10 +372,28 @@ async fn reveal_file(state: AppLibrary<'_>, path: String) -> Result<(), String> 
 async fn open_repo(repo: String) -> Result<(), String> {
     background(move || {
         let repo = valid_repo(&repo)?;
-        explorer()?
-            .arg(format!("https://huggingface.co/{repo}"))
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let url = format!("https://huggingface.co/{repo}");
+        #[cfg(windows)]
+        {
+            explorer()?
+                .arg(&url)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open")
+                .arg(&url)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            Command::new("xdg-open")
+                .arg(&url)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     })
     .await

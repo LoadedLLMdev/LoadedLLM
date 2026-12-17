@@ -158,9 +158,48 @@ pub fn display_path(path: &str) -> String {
     path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
 }
 
+pub fn write_stamp(meta: &fs::Metadata) -> u64 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.last_write_time()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.mtime() as u64)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(meta.mtime_nsec() as u64)
+    }
+}
+
+pub fn drive_key(path: &str) -> String {
+    let clean = display_path(path);
+    let bytes = clean.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return clean[..2].to_ascii_uppercase();
+    }
+    if let Some(rest) = clean.strip_prefix("/Volumes/") {
+        if let Some(vol) = rest.split('/').next().filter(|s| !s.is_empty()) {
+            return vol.to_owned();
+        }
+    }
+    if clean.starts_with('/') {
+        return "Macintosh HD".into();
+    }
+    "Other".into()
+}
+
 pub fn is_reparse(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    meta.file_attributes() & 0x400 != 0
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(unix)]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 pub fn path_key(path: &Path) -> String {

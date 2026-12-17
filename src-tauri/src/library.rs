@@ -306,10 +306,8 @@ impl Library {
                         .map(|file| (file.path.clone(), file.clone())),
                 );
             }
-            if let (Some((free, total)), Some(drive)) =
-                (scan.space, display_path(&root.path).get(..2))
-            {
-                drives.insert(drive.to_ascii_uppercase(), DriveSpace { free, total });
+            if let Some((free, total)) = scan.space {
+                drives.insert(drive_key(&root.path), DriveSpace { free, total });
             }
             root_states.insert(root.path.clone(), (scan.issue, scan.identity));
             scanned.extend(

@@ -1,0 +1,98 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            llma -> target
+            src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run llma lossless compression tests
+        run: cargo test --manifest-path llma/Cargo.toml
+
+      - name: Check Tauri backend
+        run: cargo check --manifest-path src-tauri/Cargo.toml --features custom-protocol
+
+  release:
+    name: Release (${{ matrix.platform }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows-x64
+            os: windows-latest
+            args: --bundles nsis
+          - platform: macOS-AppleSilicon
+            os: macos-latest
+            args: --target aarch64-apple-darwin --bundles dmg
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            llma -> target
+            src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build & upload Tauri installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: LoadedLLM ${{ github.ref_name }}
+          releaseBody: |
+            ## LoadedLLM ${{ github.ref_name }}
+
+            - **Windows:** Download and run the `.exe` setup installer.
+            - **macOS (Apple Silicon M1–M4):** Download the `.dmg`, drag **LoadedLLM** to Applications, then **right-click → Open** on first launch (unsigned open-source build).
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}

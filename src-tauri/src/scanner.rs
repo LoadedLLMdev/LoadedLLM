@@ -1,6 +1,6 @@
 use crate::{
     formats, metadata,
-    model::{file_format, modified, now, path_key, Record, Root},
+    model::{file_format, modified, now, path_key, write_stamp, Record, Root},
     secure_fs::{file_id, Directory, FileAccess, FileId},
 };
 use regex::Regex;
@@ -9,7 +9,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
     io::{self, Read, Seek, SeekFrom},
-    os::windows::fs::MetadataExt,
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -156,7 +155,7 @@ impl Scan<'_> {
                 continue;
             };
             let key = path_key(&path);
-            let write_stamp = meta.last_write_time();
+            let write_stamp = write_stamp(&meta);
             let existing = self.known.get(&key);
             let record = if let Some(record) = existing.filter(|record| {
                 record.file_id == Some(id)
@@ -301,7 +300,7 @@ pub fn checked_file(record: &Record, access: FileAccess) -> io::Result<(Arc<Dire
     let meta = file.metadata()?;
     if Some(file_id(&file)?) != record.file_id
         || meta.len() != record.size
-        || meta.last_write_time() != record.write_stamp
+        || write_stamp(&meta) != record.write_stamp
     {
         return Err(io::Error::other(
             "The file changed. Scan the library and try again.",
@@ -367,7 +366,7 @@ pub fn detect_duplicates(files: &mut BTreeMap<String, Record>) {
                 .and_then(|(_directory, mut f)| {
                     let hash = sha256(&mut f)?;
                     let metadata = f.metadata()?;
-                    if metadata.last_write_time() != record.write_stamp
+                    if write_stamp(&metadata) != record.write_stamp
                         || metadata.len() != record.size
                     {
                         return Err(io::Error::other("File changed during hashing"));

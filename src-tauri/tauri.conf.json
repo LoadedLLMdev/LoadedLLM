@@ -20,7 +20,7 @@
     }
   },
   "bundle": {
-    "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"],
+    "active": true, "targets": ["nsis", "dmg"], "icon": ["icons/icon.ico", "icons/icon.png"],
     "windows": { "webviewInstallMode": { "type": "skip" } },
     "shortDescription": "Your local AI model library",
     "longDescription": "Index, organize, and archive locally downloaded AI models."

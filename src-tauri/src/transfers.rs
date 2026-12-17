@@ -12,7 +12,6 @@ use std::{
     ffi::OsStr,
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
-    os::windows::fs::FileExt,
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -317,7 +316,9 @@ fn discard_partial(job: &Download) -> Result<(), String> {
     if job.staging_id != Some(file_id(&file).map_err(|e| e.to_string())?) {
         return Err("The partial file was replaced.".into());
     }
-    secure_fs::delete(&file).map_err(|e| e.to_string())
+    directory
+        .delete_file(&file, OsStr::new(name))
+        .map_err(|e| e.to_string())
 }
 
 fn finish_cancel(library: &Library, job: &Download) {
@@ -480,7 +481,7 @@ fn stage(
     job: &Download,
     directory: &Directory,
     expected: RemoteFile,
-) -> Result<File, String> {
+) -> Result<(File, String), String> {
     let parent_id = directory.id().map_err(|e| e.to_string())?;
     if let Some(name) = &job.staging_name {
         if !staging_name(name) || job.staging_parent != Some(parent_id) || job.file != expected {
@@ -492,7 +493,7 @@ fn stage(
         if Some(file_id(&file).map_err(|e| e.to_string())?) != job.staging_id {
             return Err("The partial file was replaced. It was left untouched.".into());
         }
-        return Ok(file);
+        return Ok((file, name.clone()));
     }
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|error| error.to_string())?;
@@ -511,7 +512,7 @@ fn stage(
             if cat.offline || job.state != "running" {
                 return Err("Download paused.".into());
             }
-            job.staging_name = Some(name);
+            job.staging_name = Some(name.clone());
             job.staging_id = Some(id);
             job.staging_parent = Some(parent_id);
             job.total = expected.size;
@@ -521,10 +522,10 @@ fn stage(
         })
     })();
     if let Err(error) = result {
-        let _ = secure_fs::delete(&file);
+        let _ = directory.delete_file(&file, OsStr::new(&name));
         return Err(error);
     }
-    Ok(file)
+    Ok((file, name))
 }
 
 enum ParallelOutcome {
@@ -535,15 +536,26 @@ enum ParallelOutcome {
 
 fn write_all_at(file: &Mutex<&mut File>, mut offset: u64, mut data: &[u8]) -> io::Result<()> {
     let guard = file.lock().unwrap();
-    while !data.is_empty() {
-        let n = guard.seek_write(data, offset)?;
-        if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "short write"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !data.is_empty() {
+            let n = guard.seek_write(data, offset)?;
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "short write"));
+            }
+            offset += n as u64;
+            data = &data[n..];
         }
-        offset += n as u64;
-        data = &data[n..];
+        Ok(())
     }
-    Ok(())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let _ = &mut offset;
+        let _ = &mut data;
+        guard.write_all_at(data, offset)
+    }
 }
 
 /// Download `[base_offset, size)` using up to `PARALLEL_STREAMS` concurrent HTTP Range workers
@@ -823,7 +835,7 @@ fn transfer(library: &Library, job: &Download) -> Result<Option<String>, String>
             ))
         }
     }
-    let mut file = stage(library, job, &directory, expected.clone())?;
+    let (mut file, staged_name) = stage(library, job, &directory, expected.clone())?;
     let mut received = file.metadata().map_err(|e| e.to_string())?.len();
     if received > size {
         return Err(
@@ -934,7 +946,8 @@ fn transfer(library: &Library, job: &Download) -> Result<Option<String>, String>
     if !is_running(&inner.catalog, job) {
         return Ok(None);
     }
-    secure_fs::publish_in_place(&file, OsStr::new(filename))
+    directory
+        .publish_file(&file, OsStr::new(&staged_name), OsStr::new(filename))
         .map_err(|e| format!("Could not publish the verified file: {e}"))?;
     Ok(Some(output))
 }

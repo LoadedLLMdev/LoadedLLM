@@ -144,8 +144,8 @@ pub fn remove(cat: &mut Catalog, group: &str, files: &[Record]) -> Result<Option
             .map_err(|e| format!("No files deleted. {}: {e}", record.filename))?;
         handles.push(pair);
     }
-    for (index, (record, (_directory, file))) in files.iter().zip(handles).enumerate() {
-        if let Err(e) = secure_fs::delete(&file) {
+    for (index, (record, (directory, file))) in files.iter().zip(handles).enumerate() {
+        if let Err(e) = directory.delete_file(&file, std::ffi::OsStr::new(&record.filename)) {
             // Commit the successful prefix even on a partial filesystem failure.
             return Ok(Some(format!(
                 "Deleted {index} of {} files. Could not delete {}: {e}",

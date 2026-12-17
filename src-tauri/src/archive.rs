@@ -419,14 +419,14 @@ pub fn delete_originals_checked(library: &Arc<Library>, records: &[Record]) -> R
     let mut handles = Vec::with_capacity(records.len());
     let mut total_freed = 0u64;
     for rec in records {
-        let (_dir, file) = scanner::checked_file(rec, FileAccess::Delete)
+        let (dir, file) = scanner::checked_file(rec, FileAccess::Delete)
             .map_err(|e| format!("{}: {e}", rec.filename))?;
         total_freed = total_freed.saturating_add(rec.size);
-        handles.push((rec.clone(), file));
+        handles.push((rec.clone(), dir, file));
     }
 
     library.edit(|cat| {
-        for (rec, file) in handles {
+        for (rec, dir, file) in handles {
             let still_ok = cat.files.get(&rec.path).is_some_and(|latest| {
                 latest.file_id == rec.file_id
                     && latest.root_id == rec.root_id
@@ -435,7 +435,8 @@ pub fn delete_originals_checked(library: &Arc<Library>, records: &[Record]) -> R
             if !still_ok {
                 return Err(format!("'{}' changed before deletion.", rec.filename));
             }
-            secure_fs::delete(&file).map_err(|e| format!("{}: {e}", rec.filename))?;
+            dir.delete_file(&file, std::ffi::OsStr::new(&rec.filename))
+                .map_err(|e| format!("{}: {e}", rec.filename))?;
             drop(file);
             cat.files.remove(&rec.path);
         }

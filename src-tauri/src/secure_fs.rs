@@ -1,3 +1,14 @@
+#[cfg(unix)]
+#[path = "secure_fs_unix.rs"]
+mod imp;
+#[cfg(unix)]
+pub use imp::*;
+
+#[cfg(windows)]
+pub use win::*;
+
+#[cfg(windows)]
+mod win {
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
@@ -418,6 +429,19 @@ impl Directory {
             }
         }
     }
+
+    pub fn publish_file(
+        &self,
+        file: &File,
+        _staging_name: &OsStr,
+        final_name: &OsStr,
+    ) -> io::Result<()> {
+        publish_in_place(file, final_name)
+    }
+
+    pub fn delete_file(&self, file: &File, _name: &OsStr) -> io::Result<()> {
+        delete(file)
+    }
 }
 
 pub fn publish_in_place(file: &File, name: &OsStr) -> io::Result<()> {
@@ -475,4 +499,5 @@ pub fn open_user_file(path: &Path, access: FileAccess) -> io::Result<(Arc<Direct
         access,
     )?;
     Ok((folder, file))
+}
 }

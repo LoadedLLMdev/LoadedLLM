@@ -1,6 +1,6 @@
 use crate::{
     metadata::{self, MODEL_FIELDS_LIMIT, TEXT_LIMIT},
-    model::{json_string, valid_repo, Facts},
+    model::{json_string, valid_repo, write_stamp, Facts},
     secure_fs::{file_id, Directory, FileAccess, FileId},
 };
 use serde_json::Value;
@@ -9,7 +9,6 @@ use std::{
     ffi::OsStr,
     fs::File,
     io::{self, BufReader, Read},
-    os::windows::fs::MetadataExt,
 };
 
 const HEADER_LIMIT: u64 = 32 * 1024 * 1024;
@@ -391,7 +390,7 @@ pub fn read_sidecar(directory: &Directory) -> Option<(Value, u64, FileId)> {
         .file(OsStr::new("config.json"), FileAccess::Read)
         .ok()?;
     let id = file_id(&file).ok()?;
-    let stamp = file.metadata().ok()?.last_write_time();
+    let stamp = write_stamp(&file.metadata().ok()?);
     let mut data = Vec::new();
     file.take(TEXT_LIMIT + 1).read_to_end(&mut data).ok()?;
     Some((metadata::parse(&data, TEXT_LIMIT as usize).ok()?, stamp, id))

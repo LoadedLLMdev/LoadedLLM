@@ -254,7 +254,12 @@ export function localPath(path: string) {
 
 export function drive(path: string) {
   const local = localPath(path);
-  return local.match(/^[a-z]:/i)?.[0].toUpperCase() || local.match(/^\\\\[^\\]+\\[^\\]+/)?.[0] || 'Other';
+  const win = local.match(/^[a-z]:/i)?.[0].toUpperCase() || local.match(/^\\\\[^\\]+\\[^\\]+/)?.[0];
+  if (win) return win;
+  const macVol = local.match(/^\/Volumes\/([^/]+)/)?.[1];
+  if (macVol) return macVol;
+  if (local.startsWith('/')) return 'Macintosh HD';
+  return 'Other';
 }
 
 export function basename(path: string) { return localPath(path).split(/[\\/]/).filter(Boolean).at(-1) || path; }

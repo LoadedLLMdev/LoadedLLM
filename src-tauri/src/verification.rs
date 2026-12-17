@@ -263,8 +263,11 @@ fn exclusive_staging_refuses_hardlinks_and_existing_destinations() {
     let stage = dir
         .file(OsStr::new("our.partial"), FileAccess::CreateStage)
         .unwrap();
-    assert!(secure_fs::publish_in_place(&stage, OsStr::new("existing.gguf")).is_err());
-    secure_fs::publish_in_place(&stage, OsStr::new("completed.gguf")).unwrap();
+    assert!(dir
+        .publish_file(&stage, OsStr::new("our.partial"), OsStr::new("existing.gguf"))
+        .is_err());
+    dir.publish_file(&stage, OsStr::new("our.partial"), OsStr::new("completed.gguf"))
+        .unwrap();
     drop(stage);
     assert_eq!(fs::read(existing).unwrap(), b"existing model");
     assert!(temp.0.join("completed.gguf").is_file());

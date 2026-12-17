@@ -68,8 +68,7 @@ svg { display: block; flex: none; }
 .status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex: none; background: #ff5858; box-shadow: 0 0 0 3px #ff585819; }
 .status-dot.offline { background: #e2b886; box-shadow: 0 0 0 3px #e2b8861a; }
 .sidebar-compact .workspace-chip { padding: 3px; min-height: 36px; }
-.sidebar-compact .workspace-chip div, .sidebar-compact .nav-link span, .sidebar-compact .nav-link small, .sidebar-compact .nav-section h2, .sidebar-compact .sidebar-status > span:last-child, .sidebar-compact .nav-section-title { display: none; }
-.sidebar-compact .nav-link { padding: 0; justify-content: center; }
+.sidebar-compact .workspace-chip div, .sidebar-compact .nav-link small, .sidebar-compact .nav-section h2, .sidebar-compact .sidebar-status > span:last-child, .sidebar-compact .nav-section-title { display: none; }
 .sidebar-compact .sidebar-status { justify-content: center; padding: 0; }
 
 .main-shell { display: grid; grid-template-rows: 56px minmax(0, 1fr) 29px; min-width: 0; min-height: 0; }

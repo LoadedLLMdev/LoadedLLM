@@ -31,12 +31,14 @@ function parseExactRepo(input: string): string | null {
 
 export function DiscoverPage({
   offline,
+  initialQuery = '',
   onSelectRepo,
 }: {
   offline: boolean;
+  initialQuery?: string;
   onSelectRepo: (repo: string) => void;
 }) {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [ggufOnly, setGgufOnly] = useState(true);
   const [sort, setSort] = useState<'trending' | 'downloads' | 'likes'>('trending');
   const [items, setItems] = useState<HubSearchItem[]>([]);
@@ -44,6 +46,10 @@ export function DiscoverPage({
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const reqId = useRef(0);
+
+  useEffect(() => {
+    setQuery(initialQuery);
+  }, [initialQuery]);
 
   const runSearch = useCallback(async (q: string, gguf: boolean, s: string) => {
     if (offline) {

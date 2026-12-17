@@ -67,6 +67,8 @@ pub fn parse_mode(mode: &str) -> CompressionMode {
 
 fn open_store(library: &Library) -> Result<PackStore, String> {
     let dir = library.archive_store_dir();
+    let _root = secure_fs::Directory::create_tree(&dir)
+        .map_err(|e| format!("Archive folder unavailable ({}): {e}", dir.display()))?;
     PackStore::open(&dir).map_err(|e| format!("Could not open archive store ({}): {e}", dir.display()))
 }
 
@@ -143,6 +145,19 @@ fn build_inputs(library: &Library, requests: &[ArchiveModelRequest]) -> Result<V
 }
 
 pub fn overview(library: &Library) -> Result<ArchiveOverview, String> {
+    // Polling an empty installation must not create a pack store on the OS drive.
+    let unconfigured = library.inner.lock().unwrap().catalog.archive_store.is_none();
+    if unconfigured {
+        return Ok(ArchiveOverview {
+            store_path: String::new(),
+            summary: StoreSummary {
+                store_path: String::new(), model_count: 0, total_logical_bytes: 0,
+                total_physical_bytes: 0, total_saved_bytes: 0, savings_pct: 0.0,
+                live_blob_count: 0, models: Vec::new(),
+            },
+            job: None,
+        });
+    }
     let store = open_store(library)?;
     let summary = store
         .summary()
@@ -368,6 +383,9 @@ pub fn export_cold(library: &Library, model_id: &str, out_path: &Path) -> Result
 }
 
 pub fn import_cold(library: &Library, llma_path: &Path) -> Result<String, String> {
+    if library.inner.lock().unwrap().catalog.archive_store.is_none() {
+        return Err("Choose an archive folder before importing.".into());
+    }
     let store = open_store(library)?;
     let manifest = store
         .import_cold_archive(llma_path)
@@ -441,3 +459,4 @@ pub fn clear_job(library: &Library) {
         state.cancel = None;
     }
 }
+

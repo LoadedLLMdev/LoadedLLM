@@ -641,12 +641,26 @@ async fn archive_restore(
     state: AppLibrary<'_>,
     window: WebviewWindow,
     model_id: String,
-    choose_folder: bool,
-    overwrite: bool,
 ) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
     background(move || {
-        let dest = if choose_folder {
+        let store = llma::store::PackStore::open(library.archive_store_dir())
+            .map_err(|e| e.to_string())?;
+        let manifest = store.load_manifest(&model_id).map_err(|e| e.to_string())?;
+        let original = PathBuf::from(display_path(&manifest.source_root));
+        let roots = library.inner.lock().unwrap().catalog.roots.clone();
+        // Imported archives can refer to an unrelated machine or drive.
+        let known = roots.iter().any(|root| {
+            let base = PathBuf::from(display_path(&root.path));
+            original.strip_prefix(&base).is_ok_and(|rel| {
+                rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+            }) && secure_fs::Directory::open(&base)
+                .and_then(|d| d.id()).is_ok_and(|id| Some(id) == root.identity)
+        });
+        let dest = if known {
+            secure_fs::Directory::create_tree(&original).map_err(|e| e.to_string())?;
+            original
+        } else {
             let picked = window
                 .dialog()
                 .file()
@@ -656,19 +670,10 @@ async fn archive_restore(
             let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
                 return Ok(false);
             };
+            secure_fs::Directory::open(&path).map_err(|e| e.to_string())?;
             path
-        } else {
-            let store = llma::store::PackStore::open(library.archive_store_dir())
-                .map_err(|e| e.to_string())?;
-            let manifest = store.load_manifest(&model_id).map_err(|e| e.to_string())?;
-            if manifest.source_root.trim().is_empty() {
-                return Err(
-                    "Original folder path is empty; choose a destination folder instead.".into(),
-                );
-            }
-            PathBuf::from(&manifest.source_root)
         };
-        archive::start_restore(&library, model_id, dest, overwrite)?;
+        archive::start_restore(&library, model_id, dest, false)?;
         Ok(true)
     })
     .await

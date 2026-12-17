@@ -737,15 +737,21 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
     } else if let Some(ref g) = active_gguf {
         g.parent().unwrap_or(Path::new(".")).to_path_buf()
     } else {
-        let first_root = library
-            .inner
-            .lock()
-            .unwrap()
-            .catalog
-            .roots
-            .first()
-            .map(|r| PathBuf::from(display_path(&r.path)));
-        first_root.ok_or_else(|| "Add a library folder first to choose where to save the quantized model.".to_owned())?
+        // Temporary recovery and final output share a library volume.
+        let roots = library.inner.lock().unwrap().catalog.roots.clone();
+        let root = roots.iter()
+            .filter(|root| root.issue.is_none())
+            .min_by_key(|root| {
+                let base = PathBuf::from(display_path(&root.path));
+                (!store_dir.starts_with(&base), base.components().next() != store_dir.components().next())
+            })
+            .ok_or("Add a library folder first to save the quantized model.")?;
+        let path = PathBuf::from(display_path(&root.path));
+        let folder = secure_fs::Directory::open(&path).map_err(|e| e.to_string())?;
+        if Some(folder.id().map_err(|e| e.to_string())?) != root.identity {
+            return Err("The library folder changed. Re-add it before quantizing.".into());
+        }
+        path
     };
 
     let cancel = Arc::new(AtomicBool::new(false));

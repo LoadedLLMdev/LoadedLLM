@@ -43,8 +43,13 @@ function fixture() {
       }
       lastTick=now;
     }    // In-memory sample only. The standalone preview never opens or modifies files.
-    const storePath = 'D:\\Models\\Archive';
-    let archived = [], task = null;
+    const storePath = root+'\\LoadedLLM Archives';
+    const exampleFiles = files.filter(f=>f.path.startsWith(inklingPath)).map(f=>({
+      originalPath:f.path,relPath:f.filename,format:f.format,byteLen:f.size
+    }));
+    let archived = [{modelId:'inkling',title:'Inkling-2-Mini',originalBytes:exampleFiles.reduce((n,f)=>n+f.byteLen,0),
+      exclusivePhysicalBytes:12200000000,files:exampleFiles,fileCount:exampleFiles.length,
+      verifiedSha256:false,sharedWithModels:[],dedupedBytes:0,deltaChunks:0}], task = null;
     const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
     function sampleEstimate(args) {
       const models = args.models.map(m => {
@@ -69,7 +74,7 @@ function fixture() {
           task.state='done';
           for(const m of task.models) {
             archived=archived.filter(a=>a.modelId!==m.modelId);
-            archived.push({...m,exclusivePhysicalBytes:m.estimatedStoredBytes,files:[],fileCount:task.counts[m.modelId],
+            archived.push({...m,exclusivePhysicalBytes:m.estimatedStoredBytes,files:task.fileLists[m.modelId],fileCount:task.counts[m.modelId],
               verifiedSha256:false,sharedWithModels:[],dedupedBytes:0,deltaChunks:0});
           }
         }
@@ -142,7 +147,7 @@ function fixture() {
       if(name==='archive_estimate') return sampleEstimate(args);
       if(name==='archive_start') {
         task={...sampleEstimate(args),started:Date.now(),state:'running',kind:'archive',modelCount:args.models.length,
-          counts:Object.fromEntries(args.models.map(m=>[m.id,m.files.length])),results:[],message:'Preview only. No files were changed.'};
+          fileLists:Object.fromEntries(args.models.map(m=>[m.id,files.filter(f=>m.files.includes(f.path)).map(f=>({originalPath:f.path,relPath:f.filename,format:f.format,byteLen:f.size}))])),counts:Object.fromEntries(args.models.map(m=>[m.id,m.files.length])),results:[],message:'Preview only. No files were changed.'};
         return;
       }
       if(name==='archive_cancel' && task) {task.state='cancelled';return;}
@@ -159,6 +164,7 @@ function fixture() {
     }};
   }
 fixture();
+
 
 
 

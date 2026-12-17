@@ -87,6 +87,3 @@
 .tx-card:has(.tx-rest) {background:#0c0c0d;padding-block:20px}
 .tx-stats>div:first-child strong {margin-right:4px}
 .tx-stats>div:nth-child(2) small {font-size:clamp(18px,2.8cqi,27px);color:#d5d5d9}
-@media(min-width:1101px){
-  .reference-workspace:not(.sidebar-compact) .primary-navigation .nav-link {padding-right:7px;gap:14px}
-}

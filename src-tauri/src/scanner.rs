@@ -101,6 +101,7 @@ pub struct ScanResult {
 }
 
 struct Scan<'a> {
+    archive: Option<&'a Path>,
     root: &'a Root,
     root_id: FileId,
     known: &'a BTreeMap<String, Record>,
@@ -126,6 +127,13 @@ impl Scan<'_> {
             .unwrap_or(&serde_json::Value::Null);
         for entry in entries {
             if entry.directory {
+                let path = dir.path().join(&entry.name);
+                if self.archive.is_some_and(|archive| {
+                    crate::model::display_path(&path.to_string_lossy())
+                        .eq_ignore_ascii_case(&archive.to_string_lossy())
+                }) || entry.name.to_string_lossy().starts_with(".llma-quant-tmp-") {
+                    continue;
+                }
                 if dir
                     .child(&entry.name, false)
                     .and_then(|child| self.visit(&child, depth + 1))
@@ -210,7 +218,12 @@ impl Scan<'_> {
     }
 }
 
+#[cfg(test)]
 pub fn scan_root(root: &Root, known: &BTreeMap<String, Record>, budget: &mut usize) -> ScanResult {
+    scan_root_excluding(root, known, budget, None)
+}
+
+pub fn scan_root_excluding(root: &Root, known: &BTreeMap<String, Record>, budget: &mut usize, archive: Option<&Path>) -> ScanResult {
     let directory = match Directory::open(Path::new(&root.path)) {
         Ok(directory) => directory,
         Err(error) => {
@@ -233,6 +246,7 @@ pub fn scan_root(root: &Root, known: &BTreeMap<String, Record>, budget: &mut usi
         }
     };
     let mut scan = Scan {
+        archive,
         root,
         root_id: id,
         known,

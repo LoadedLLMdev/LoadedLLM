@@ -275,3 +275,40 @@ fn legacy_catalog_does_not_opt_into_automatic_lookups() {
     let legacy: crate::model::Catalog = metadata::parse(br#"{"offline":false}"#, 1024).unwrap();
     assert!(!legacy.auto_lookup);
 }
+
+#[test]
+fn archive_location_tracks_first_library_and_skips_internal_files() {
+    let temp = TestDirectory::new();
+    let data = temp.0.join("profile");
+    let models = temp.0.join("models");
+    let store = models.join("LoadedLLM Archives");
+    fs::create_dir_all(store.join("recipes")).unwrap();
+    gguf(&store.join("recipes/imatrix.gguf"), "Hidden recipe");
+    gguf(&models.join("fixture-BF16.gguf"), "Weights");
+    let library = Library::open(data.clone()).unwrap();
+    assert!(crate::archive::overview(&library).unwrap().store_path.is_empty());
+    assert!(!data.join("archive-store").exists());
+    library.add_roots(vec![models]).unwrap();
+    assert_eq!(library.archive_store_dir(),PathBuf::from(crate::model::display_path(&path_key(&store))));
+    wait_for(|| std::sync::Arc::strong_count(&library)==1);
+    assert_eq!(library.inner.lock().unwrap().catalog.files.len(),1);
+    let selected=library.archive_store_dir();
+    drop(library);
+    let library=Library::open(data).unwrap();
+    assert_eq!(library.archive_store_dir(),selected);
+}
+
+#[test]
+fn archive_location_preserves_existing_stores() {
+    let temp=TestDirectory::new();
+    let data=temp.0.join("profile");
+    let legacy=data.join("archive-store");
+    fs::create_dir_all(legacy.join("manifests")).unwrap();
+    fs::write(legacy.join("manifests/example.json"),b"{}").unwrap();
+    let lib=Library::open(data.clone()).unwrap();
+    assert_eq!(lib.archive_store_dir(),PathBuf::from(crate::model::display_path(&path_key(&legacy))));
+    lib.edit(|cat| {cat.archive_store=Some(r"D:\Chosen".into());Ok(())}).unwrap();
+    drop(lib);
+    assert_eq!(Library::open(data).unwrap().archive_store_dir(),PathBuf::from(r"D:\Chosen"));
+}
+

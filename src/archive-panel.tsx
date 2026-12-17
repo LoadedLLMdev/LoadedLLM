@@ -221,13 +221,11 @@ export function ArchiveView({
     }
   }
 
-  async function restoreModel(modelId: string, chooseFolder: boolean) {
+  async function restoreModel(modelId: string) {
     setBusyId(modelId);
     try {
       const started = await invoke<boolean>('archive_restore', {
         modelId,
-        chooseFolder,
-        overwrite: false,
       });
       if (started) await onRefresh();
     } catch (err) {
@@ -303,11 +301,11 @@ export function ArchiveView({
   const running = job?.state === 'running';
   const populated = summary.models.length > 0;
   const operation = job?.kind === 'restore' ? 'Restoring' : job?.kind === 'verify' ? 'Verifying' : 'Archiving';
-  const action = <button className="button primary" disabled={running} onClick={() => onOpenPicker()}><Plus size={17}/> Archive models</button>;
+  const action = <button className="button primary" disabled={!overview.storePath || running} onClick={() => onOpenPicker()}><Plus size={17}/> Archive models</button>;
   return <div className="archive-layout">
     <header className="archive-header">
       <h1>Archives</h1>
-      <div><button className="button secondary" title="Import a portable LoadedLLM archive (.llma)" disabled={busyId === 'import' || running} onClick={importCold}>
+      <div><button className="button secondary" title="Import a portable LoadedLLM archive (.llma)" disabled={!overview.storePath || busyId === 'import' || running} onClick={importCold}>
         <Upload size={15}/> Import archive</button>{populated && action}</div>
     </header>
     <section className={`archive-hero ${populated || running ? "archive-compact" : ""}`}>
@@ -331,7 +329,7 @@ export function ArchiveView({
           </>}
         </div>
       </div>
-      <div className="archive-path"><HardDrive size={17}/><span title={localPath(overview.storePath)}>{localPath(overview.storePath)}</span>
+      <div className="archive-path"><HardDrive size={17}/><span title={localPath(overview.storePath)}>{localPath(overview.storePath) || 'Add a library folder to set the archive location'}</span>
         <button disabled={running} onClick={pickStoreFolder}><FolderOpen size={15}/> Change folder</button></div>
     </section>
     {job && <section className="archive-job-card">
@@ -424,14 +422,11 @@ export function ArchiveView({
               </div>
               <ChevronDown size={17}/></summary>
               <div className="archive-row-actions">
-                <button className="button primary compact-button" disabled={busy} title="Restore to original folder" onClick={() => restoreModel(m.modelId, false)}>
+                <button className="button primary compact-button" disabled={busy} title="Restore to original folder" onClick={() => restoreModel(m.modelId)}>
                   <RotateCcw size={13} /> Restore
                 </button>
-                <button className="button secondary compact-button" disabled={busy} title="Restore to a chosen folder" onClick={() => restoreModel(m.modelId, true)}>
-                  Restore to…
-                </button>
-                {m.files.some(f => f.format === 'GGUF') && (
-                  <button className="button secondary compact-button" disabled={busy} title="Quantize this archived model" onClick={() => onQuantizeArchived(m)}>
+                {m.files.some(f => f.format === 'GGUF' && !/(?:^|[\\/])(?:mmproj|imatrix|dspark|dflash|mtp)[-_.\\/]/i.test(f.relPath)) && (
+                  <button className="button secondary compact-button" disabled={busy} title="Create a new quantized GGUF and keep the archive intact" onClick={() => onQuantizeArchived(m)}>
                     Quantize
                   </button>
                 )}
@@ -456,3 +451,4 @@ export function ArchiveView({
     </section>}
   </div>;
 }
+

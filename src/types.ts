@@ -333,7 +333,10 @@ export function group(files: LocalFile[], profiles: Catalog['profiles'], remotes
     const names = [...byGroup.values()].map(parts => parts.find(file => file.facts.name)?.facts.name?.trim().toLowerCase());
     const sameModel = names.length > 1 && names[0] && names.every(name => name === names[0]);
     const candidates = direct.length === 1 ? direct : byGroup.size === 1 || sameModel ? [...byGroup.keys()].sort() : [];
-    if (!candidates.length) continue;
+    if (!candidates.length) {
+      if (items.every(file => companionRole(file) === 'Importance matrix')) groups.delete(id);
+      continue;
+    }
     for (const owner of candidates) companions.set(owner, [...(companions.get(owner) || []), ...items]);
     // Shared files are visible from each download, but their disk usage is counted once.
     for (const file of items) countedBy.set(file.path, candidates[0]);

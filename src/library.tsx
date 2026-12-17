@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Box, CalendarDays, Archive, FileBox, FolderOpen, CircleHelp, Cpu, Database, FolderPlus, Layers3, ScanSearch } from 'lucide-react';
+import { Box, CalendarDays, Archive, FileBox, FolderOpen, CircleHelp, Cpu, Database, FolderPlus, Layers3, ScanSearch, Sparkles } from 'lucide-react';
 import { ChoiceMenu } from './sort-menu';
 import { ModelLogo } from './model-logo';
 import { bytes, count, parameterLabel, term, text, type Model } from './types';
@@ -62,6 +62,7 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
   const [variantId, setVariantId] = useState('');
   const variant = model.variants.find(item => item.id === variantId) || model.variants[0];
   const displaySize = bytes(model.variants.length > 1 ? variant.size : model.size);
+  const localQuant = model.profile.facts.organization === 'Personal' || /^Quantized locally/i.test(model.profile.notes || '');
   const org = model.creator || model.facts.organization || 'Unknown publisher';
   const canQuantize = model.files.some(file => file.format === 'GGUF');
   const precision = model.variants.length === 1 ? text(model.facts.quantization) :
@@ -89,7 +90,10 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
       <CapabilityTags model={model} limit={1}/>
       {actions}
     </> : <>
-      <div className="card-banner"><ModelLogo model={model}/></div>
+      <div className="card-banner">
+        <ModelLogo model={model}/>
+        {localQuant && <span className="card-local-badge" title="Quantized locally with LoadedLLM"><Sparkles size={12}/> Your quant</span>}
+      </div>
       <div className="card-body">
         <h3>{model.title}</h3>
         <span className="card-org">{org}</span>

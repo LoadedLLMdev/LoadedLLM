@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     ffi::OsStr,
     fs::File,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -63,6 +63,30 @@ pub struct View {
     hf_token_configured: bool,
 }
 
+// The pack index and shared chunks must stay together, even when the user
+// later reorders or removes library folders.
+fn select_archive_store(cat: &mut Catalog, data_dir: &Path) {
+    if cat.archive_store.as_ref().is_some_and(|p| !p.trim().is_empty()) {
+        return;
+    }
+
+    let legacy = data_dir.join("archive-store");
+    // Never strand a populated legacy store or mistake a read error for an empty store.
+    let legacy_data = ["manifests", "packs", "recipes", ".staging"].iter().any(|sub| {
+        match std::fs::read_dir(legacy.join(sub)) {
+            Ok(mut entries) => entries.next().is_some(),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    });
+    let path = if legacy_data {
+        legacy
+    } else {
+        let Some(root) = cat.roots.first() else { return };
+        PathBuf::from(display_path(&root.path)).join("LoadedLLM Archives")
+    };
+    cat.archive_store = Some(path_key(&path));
+}
+
 impl Library {
     pub fn open(dir: PathBuf) -> Result<Arc<Self>, String> {
         let directory = Directory::create_tree(&dir).map_err(|error| error.to_string())?;
@@ -70,6 +94,7 @@ impl Library {
             .file(OsStr::new("library.lock"), FileAccess::Lock)
             .map_err(|error| format!("Could not safely lock the library: {error}"))?;
         let (database, mut catalog) = Database::open(directory)?;
+        select_archive_store(&mut catalog, &dir);
         for card in catalog.cards.values_mut() {
             hub::correct_repository_facts(card);
         }
@@ -270,8 +295,9 @@ impl Library {
         let mut root_states = BTreeMap::new();
         let mut drives = BTreeMap::new();
         let mut budget = scanner::INITIAL_INDEX_BUDGET;
+        let archive_path = self.archive_store_dir();
         for root in &roots {
-            let scan = scanner::scan_root(root, &known, &mut budget);
+            let scan = scanner::scan_root_excluding(root, &known, &mut budget, Some(&archive_path));
             if scan.issue.is_some() {
                 scanned.extend(
                     known
@@ -498,6 +524,7 @@ impl Library {
                 });
                 added += 1;
             }
+            select_archive_store(cat, &self.data_dir);
             Ok(added)
         })?;
         self.request_scan(true);
@@ -556,4 +583,5 @@ pub fn watcher(library: &Arc<Library>) {
         }
     });
 }
+
 

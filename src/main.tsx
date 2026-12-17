@@ -3,7 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ArrowDownToLine, Archive, CircleAlert, CircleCheck, Compass,
   FolderPlus, Grid2X2, HardDrive, Layers3, List,
-  LoaderCircle, Minus, PanelLeftClose, PanelLeftOpen, Search, Settings, Square, X
+  LoaderCircle, Minus, Search, Settings, Square, X
 } from 'lucide-react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -75,6 +75,7 @@ function App() {
   const [category, setCategory] = useState<Category | ''>('LLMs');
 
   const [downloadRepo, setDownloadRepo] = useState<string | null>(null);
+  const [discoverQuery, setDiscoverQuery] = useState('');
   const [toast, setToast] = useState<ToastMessage>();
   const [busy, setBusy] = useState('');
   const [connected, setConnected] = useState(false);
@@ -143,6 +144,12 @@ function App() {
 
   function navigate(next: string) {
     setPage(next); setSelected(undefined); setCategory(''); setQuery('');
+    if (next !== 'discover') setDiscoverQuery('');
+  }
+  function searchDiscover(term: string) {
+    setDiscoverQuery(term.trim());
+    setPage('discover');
+    setSelected(undefined);
   }
   async function chooseFolders() {
     setBusy('folders');
@@ -188,14 +195,16 @@ function App() {
     <TitleBar/>
     <div className="app-workspace" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <nav className="sidebar" aria-label="Library navigation">
+        <button type="button" className="nav-collapse" onClick={() => { setCompact(!compact); localStorage.setItem('sidebar', !compact ? 'compact' : 'expanded'); }}
+          aria-expanded={!compact} aria-controls="library-views" aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}>
+          <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3"/>
+            <path d="M9 3v18"/>
+            <path className="nav-chevron" d="m16.5 9-3 3 3 3"/>
+          </svg>
+        </button>
         <div className="nav-scroll">
-          <div className="nav-collapse-row">
-            <button type="button" className="nav-collapse" onClick={() => { setCompact(!compact); localStorage.setItem('sidebar', !compact ? 'compact' : 'expanded'); }}
-              title={compact ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}>
-              {compact ? <PanelLeftOpen size={20} strokeWidth={1.65}/> : <PanelLeftClose size={20} strokeWidth={1.65}/>}
-            </button>
-          </div>
-          <section className="nav-section primary-navigation" aria-label="Library views">
+          <section id="library-views" className="nav-section primary-navigation" aria-label="Library views">
             {navigation.map(({ id, label, icon: Icon }) => <div className="nav-item" key={id}>
               <button title={navStatus[id] ? `${label} · ${navStatus[id]}` : label} aria-label={label}
                 aria-description={navStatus[id] || undefined}
@@ -205,7 +214,7 @@ function App() {
                 {id === 'settings' && catalog.offline && <i className="offline-indicator" title="Offline mode"/>}
               </button>
               {id === 'library' && <button className="icon-button nav-quick-add" title="Add folder" aria-label="Add folder"
-                onClick={chooseFolders} disabled={busy === 'folders'}><FolderPlus size={17}/></button>}
+                onClick={chooseFolders} disabled={compact || busy === 'folders'}><FolderPlus size={17}/></button>}
             </div>)}
           </section>
         </div>
@@ -228,7 +237,14 @@ function App() {
             {(connectionError || catalogWithError.error) && <Issue>{connectionError || catalogWithError.error}</Issue>}
             {libraryPage && <>
               <div className="library-toolbar">
-                <span className="library-result-count">{matches.length.toLocaleString()} {matches.length === 1 ? 'model' : 'models'}</span>
+                <span className="library-result-count">
+                  {matches.length.toLocaleString()} {matches.length === 1 ? 'model' : 'models'}
+                  {query.trim() && !catalog.offline && (
+                    <button type="button" className="library-discover-jump" onClick={() => searchDiscover(query)}>
+                      <Compass size={14}/> Search Discover for “{query.trim()}”
+                    </button>
+                  )}
+                </span>
                 <div className="library-controls">
                   <SortMenu value={sort} onChange={setSort}/>
                   <div className="view-switch" aria-label="Library layout">
@@ -252,7 +268,14 @@ function App() {
                       onReveal={path => invoke('reveal_file', { path }).catch(error => showToast(String(error), true))}/>)}</div>
                   {matches.length > visibleLimit && <button className="button secondary show-more" onClick={() => setVisibleLimit(visibleLimit + 72)}>Show more models</button>}
                 </> : query || (category && models.length > 0) ? <Empty title="No matching models" description="Try another search or category."
-                  action={<button className="button secondary" onClick={() => { setQuery(''); setCategory(''); }}>Clear search and category</button>}/>
+                  action={<div className="empty-actions">
+                    {query.trim() && !catalog.offline && (
+                      <button className="button primary" onClick={() => searchDiscover(query)}>
+                        <Compass size={15}/> Search Discover for “{query.trim()}”
+                      </button>
+                    )}
+                    <button className="button secondary" onClick={() => { setQuery(''); setCategory(''); }}>Clear search and category</button>
+                  </div>}/>
                   : !catalog.roots.length && page === 'library' ? <Empty art title="Your model library starts here"
                     description="Add a folder to index the GGUF, SafeTensors, and ONNX files already on your computer." action={<FolderAction onClick={chooseFolders}/>}/>
                   : catalog.scanning ? <div className="loading"><LoaderCircle size={19} className="spin"/> Scanning library folders…</div>
@@ -274,7 +297,7 @@ function App() {
               onRefresh={async () => { await refreshArchives(); await refresh(); }}
               report={showToast}
             />}
-            {page === 'discover' && <DiscoverPage offline={catalog.offline} onSelectRepo={repo => setDownloadRepo(repo)}/>}
+            {page === 'discover' && <DiscoverPage offline={catalog.offline} initialQuery={discoverQuery} onSelectRepo={repo => setDownloadRepo(repo)}/>}
             {page === 'downloads' && <TransferList items={transfers} report={showToast} refresh={refreshTransfers} onNew={() => navigate('discover')}/>}
             {page === 'storage' && <Storage catalog={catalog} models={models} archive={archiveOverview}
               volumes={volumes} volume={driveName} onDrive={setSelectedDrive}

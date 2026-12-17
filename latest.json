@@ -1,13 +1,13 @@
 {
-  "version": "0.1.9",
+  "version": "0.1.10",
   "platforms": {
-    "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNWNvZlJUMVFKMWNlL0xnRXBtRlA4T0ROMk9KdWUwMmRXRlo5L005N0xvY1JvdjFQVE1vc0JhSmdmV3JNdUNySXVUQWkzTUtvYjBGRnUzd3JQYnFsS1FBT2tvcHJ5SXdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTQzNDc3CWZpbGU6TG9hZGVkTExNLmFwcC50YXIuZ3oJdmVyc2lvbjowLjEuOQpNVzVqTDB0UkNnWnB4b2R6Y0c2M1RjRmlHSlcycmlwcVNQQWRxYkljZ0c0RUxiZTNHNHp1ZEMrbGc3WXJWZGJiS2lXWEZmYmJXWTI4S3JOc3JVUm5EZz09Cg==",
-      "url": "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v0.1.9/LoadedLLM.app.tar.gz"
-    },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNWNvZlJUMVFKMVJqMnVXbkh1NlNrZG0yTHZFc0w1MHlQSjV4dGdvV1d2NDY5SUovaGE5SWF5OUN0WlFvdTB2RENkMjJ6MGx6Um02YWFHeFNvZjZNWGhHclM1M09KV2dnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTQzNDc4CWZpbGU6TG9hZGVkTExNLVdpbmRvd3MteDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS45CmZ4QzhLNEI2ajBjeVpQTzBQVXl6RTlEdC9DcDl2dk16YVdGOVB0N2tVaDI5S1RXV3RYRm00Mkl0dzkrd0pOZjJPTkIxRnM0d01jNE5VYzloNDhiS0NBPT0K",
-      "url": "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v0.1.9/LoadedLLM-Windows-x64-setup.exe"
+      "url": "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v0.1.10/LoadedLLM-Windows-x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNWNvZlJUMVFKMWFsL0hNb0pUUTcrWS9RbUQ5WWcwcjNjaUxqY0RoSWRzRElYZHJrT1YwTGYxRHJTS2xIdS9oVm9UOWlmYjgzUHE1V3hVNHcxbmhaak1NeFZUNU9ocGdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTQ3MDgwCWZpbGU6TG9hZGVkTExNLVdpbmRvd3MteDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS4xMAo2NUt1MklKcGl5TWVOS0VsODRSZDlKMndSTGRkT2d4OW9oNHQ0cllTMWk3eUkwangxdFN3OVVzekJvVzJsMHB1cHV0d2FUU1ZQRDBsTlB3cTZXM3VEZz09Cg=="
+    },
+    "darwin-aarch64": {
+      "url": "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v0.1.10/LoadedLLM.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUNWNvZlJUMVFKMWIxQS9iTzVJMUkzc1pOV3QwSjZ2VjdkeEIxdnN6SDJVZWxQY1pKSnJSa0RsZjRGNDVsMFVhMytDMGRkYlFSc0JLekdJYnY3ckJkWm8xNG80akVqL3dvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTQ3MDgxCWZpbGU6TG9hZGVkTExNLmFwcC50YXIuZ3oJdmVyc2lvbjowLjEuMTAKR0QrdzJ6Ym9UakFzZk5mY3dwaW1Fa3ZkRTh5L29iZHFWdWhoT3U1ekN2WFVlZ3VxZzRNMHE2WlorSFcrNFFKWnRNaGFFa3NSKy9pd1RyM0wzRGgxQXc9PQo="
     }
   }
 }

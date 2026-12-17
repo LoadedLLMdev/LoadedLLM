@@ -14,7 +14,7 @@ LoadedLLM retrieves the file size and digest from the pinned revision before eac
 
 ## App updates
 
-Install 0.1.9 or later once using the installer. In **Settings → App updates**, select **Check for updates**. When a new version is available, finish active jobs or pause downloads and choose **Install & restart**. These checks contact GitHub only on request and are disabled in offline mode. The app verifies the downloaded package and its signed version before installing. Updater signatures are separate from Apple notarization and Windows publisher signatures.
+Install 0.1.9 or later once using the installer. In **Settings → App updates**, select **Check for updates**. When a new version is available, finish active jobs or pause downloads and choose **Install & restart**. Starting in 0.1.10, LoadedLLM checks GitHub on launch and every 24 hours unless you disable automatic checks or use offline mode. Choose Later to mute that version for 24 hours. Updates always require your approval. The app verifies the downloaded package and its signed version before installing. Updater signatures are separate from Apple notarization and Windows publisher signatures.
 
 ## Indexing and privacy
 

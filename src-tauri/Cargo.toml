@@ -1,6 +1,6 @@
 [package]
 name = "loadedllm"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 description = "A local AI model library, lossless archiver, and offline quantizer"
 license = "MIT"

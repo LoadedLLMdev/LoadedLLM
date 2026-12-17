@@ -1,60 +1,12 @@
-import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
-import { getVersion } from '@tauri-apps/api/app';
-import { useEffect } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { AppUpdates, type useAppUpdates } from './app-updates';
 import { useMemo, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, FileJson, Folder, FolderPlus, KeyRound, RefreshCw, Search, WifiOff } from 'lucide-react';
 import { bytes, localPath, type Catalog } from './types';
 import './settings.css';
 
-function AppUpdates({offline}: {offline: boolean}) {
-  const [version, setVersion] = useState('');
-  const [available, setAvailable] = useState('');
-  const [phase, setPhase] = useState<'idle'|'checking'|'current'|'installing'|'error'>('idle');
-  const [progress, setProgress] = useState(0);
-  const [error, setError] = useState('');
-  useEffect(() => { if (isTauri()) void getVersion().then(setVersion); }, []);
-  const busy = phase === 'checking' || phase === 'installing';
-  async function update() {
-    if (offline || busy) return;
-    try {
-      if (!available) {
-        setPhase('checking');
-        const next = await invoke<string | null>('check_update');
-        setAvailable(next || '');
-        setPhase(next ? 'idle' : 'current');
-      } else {
-        setPhase('installing');
-        setProgress(0);
-        const channel = new Channel<number>();
-        channel.onmessage = setProgress;
-        await invoke('install_update', {version: available, progress: channel});
-      }
-    } catch (e) {
-      setAvailable('');
-      setError(String(e));
-      setPhase('error');
-    }
-  }
-  const message = !isTauri() ? 'Updates are available in the desktop app.' :
-    offline ? 'Turn off Work offline to check for updates.' :
-    phase === 'error' ? error :
-    phase === 'checking' ? 'Checking GitHub…' :
-    phase === 'installing' ? progress === 100 ? 'Verifying and installing…' : 'Downloading update… ' + progress + '%' :
-    available ? 'Version ' + available + ' is available. LoadedLLM will restart.' :
-    phase === 'current' ? 'You’re up to date.' : 'Check GitHub for a newer version of the app.';
-  return <section>
-    <header><h2>App updates</h2></header>
-    <div className="pref-group"><div className="pref-row pref-backup">
-      <RefreshCw className={busy ? 'spin' : ''}/>
-      <div><strong>LoadedLLM {version}</strong><p role="status">{message}</p></div>
-      <div className="pref-actions"><button className={available ? 'pref-add' : ''} disabled={!isTauri() || offline || busy} onClick={update}>
-        {phase === 'installing' ? 'Updating…' : available ? 'Install & restart' : phase === 'checking' ? 'Checking…' : 'Check for updates'}
-      </button></div>
-    </div></div>
-  </section>;
-}
-
 type SettingsProps = {
+  updates: ReturnType<typeof useAppUpdates>;
   catalog: Catalog;
   chooseFolders: () => Promise<void>;
   openFolder: (path: string) => void;
@@ -62,7 +14,7 @@ type SettingsProps = {
   report: (message: string, error?: boolean) => void;
 };
 
-export function SettingsPage({catalog, chooseFolders, openFolder, refresh, report}: SettingsProps) {
+export function SettingsPage({updates, catalog, chooseFolders, openFolder, refresh, report}: SettingsProps) {
   const [pending, setPending] = useState('');
   const [removing, setRemoving] = useState<string>();
   const [hfToken, setHfToken] = useState('');
@@ -167,7 +119,7 @@ export function SettingsPage({catalog, chooseFolders, openFolder, refresh, repor
         </div>
       </div>
     </section>
-    <AppUpdates offline={catalog.offline}/>
+    <AppUpdates updates={updates}/>
     <section>
       <header><h2>Backup &amp; restore</h2></header>
       <div className="pref-group">

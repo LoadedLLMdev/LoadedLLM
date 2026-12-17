@@ -979,6 +979,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::update_ready,
             updates::check_update,
             updates::install_update,
             catalog,

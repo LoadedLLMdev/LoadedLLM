@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "loadedllm"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",

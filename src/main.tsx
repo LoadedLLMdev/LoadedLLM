@@ -1,3 +1,4 @@
+import { UpdateNotice, useAppUpdates } from './app-updates';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -135,6 +136,7 @@ function App() {
   const catalogWithError = catalog as Catalog & { error?: string | null };
   const downloadsActive = new Set(transfers.filter(isActiveTransfer).map(transferGroupKey)).size;
   const archiveRunning = archiveOverview?.job?.state === 'running';
+  const updates = useAppUpdates(connected && !connectionError && !catalog.offline, downloadsActive > 0 || archiveRunning, page === 'settings', showToast);
   const archivedCount = archiveOverview?.summary.modelCount ?? 0;
   const navStatus: Record<string, string> = {
     archives: archiveRunning ? 'In progress' : archivedCount ? `${archivedCount} archived ${archivedCount === 1 ? 'model' : 'models'}` : '',
@@ -305,7 +307,7 @@ function App() {
               volumes={volumes} volume={driveName} onDrive={setSelectedDrive}
               onAdd={chooseFolders} onArchives={() => navigate('archives')}
               onReveal={path => invoke('reveal_file', {path}).catch(error => showToast(String(error), true))}/>}
-            {page === 'settings' && <SettingsPage catalog={catalog} chooseFolders={chooseFolders} refresh={refresh}
+            {page === 'settings' && <SettingsPage updates={updates} catalog={catalog} chooseFolders={chooseFolders} refresh={refresh}
               report={showToast} openFolder={path => navigate('folder:' + path)}/>}
           </div>
         </main>
@@ -343,6 +345,7 @@ function App() {
     />}
     {downloadRepo !== null && <DownloadModel catalog={catalog} initialRepo={downloadRepo} onClose={() => setDownloadRepo(null)} onFolders={chooseFolders}
       onStarted={count => { setDownloadRepo(null); void refreshTransfers(); navigate('downloads'); showToast(count ? 'Model download queued.' : 'The selected files are already in Downloads.'); }}/>}
+    {!toast && !activeModel && downloadRepo === null && archivePickerInitial === null && !quantTarget && !busy && <UpdateNotice updates={updates}/>}
     {toast && <div className={`toast ${toast.error ? 'toast-error' : ''}`} role={toast.error ? 'alert' : 'status'}>
       {toast.error ? <CircleAlert size={17}/> : <CircleCheck size={17}/>}<span>{toast.message}</span>
       <button className="icon-button" onClick={() => setToast(undefined)} aria-label="Dismiss notification"><X size={15}/></button>

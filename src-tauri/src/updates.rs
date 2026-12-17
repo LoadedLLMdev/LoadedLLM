@@ -96,6 +96,11 @@ fn check(app: &AppHandle, lib: &Library) -> Result<Option<Update>, String> {
 }
 
 #[tauri::command]
+pub fn update_ready(state: AppLibrary<'_>) -> bool {
+    ready(&state, true).is_ok()
+}
+
+#[tauri::command]
 pub async fn check_update(app: AppHandle, state: AppLibrary<'_>) -> Result<Option<String>, String> {
     let lib = Arc::clone(state.inner());
     background(move || Ok(check(&app, &lib)?.map(|u| u.version))).await

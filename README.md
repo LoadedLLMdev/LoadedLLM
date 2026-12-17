@@ -1,16 +1,20 @@
 # LoadedLLM
 
-LoadedLLM is an MIT-licensed Windows library for locally downloaded AI models. It indexes GGUF, SafeTensors, and ONNX models in place and stores the library in SQLite.
+LoadedLLM is an MIT-licensed library for locally downloaded AI models on Windows x64 and Apple Silicon Macs. It indexes GGUF, SafeTensors, and ONNX models in place and stores the library in SQLite.
 
 ## Get started
 
-1. Open `LoadedLLM.exe` on 64-bit Windows 10 or 11 with the Microsoft Edge WebView2 Runtime installed.
+1. Download the [release](https://github.com/LoadedLLMdev/LoadedLLM/releases) for your computer. On macOS, drag LoadedLLM from the DMG into Applications. On Windows 10 or 11, run the setup EXE with WebView2 installed.
 2. Use the folder-plus button beside **Library** or choose **Settings → Add folder**. Select one or more model folders on any mounted drive.
 3. Search with **Ctrl+K**, switch between grid and list views, or open a model to inspect its variants, metadata, and local files.
 
 Open **Discover** to choose files from a public Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.
 
 LoadedLLM retrieves the file size and digest from the pinned revision before each transfer. It checks the published SHA-256 for large files and accepts a published Git blob ID for files up to 32 MiB. A transfer can use up to 256 GiB per file and reserves free space on the destination drive. Partial files from version 0.1.0 stay untouched. Resuming one of those transfers starts fresh in a new staging file.
+
+## App updates
+
+Install 0.1.9 or later once using the installer. In **Settings → App updates**, select **Check for updates**. When a new version is available, finish active jobs or pause downloads and choose **Install & restart**. These checks contact GitHub only on request and are disabled in offline mode. The app verifies the downloaded package and its signed version before installing. Updater signatures are separate from Apple notarization and Windows publisher signatures.
 
 ## Indexing and privacy
 
@@ -39,6 +43,16 @@ cargo check --release --tests --locked --manifest-path src-tauri/Cargo.toml --fe
 ```
 
 References for supported formats and repository metadata are available in the [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md), [SafeTensors documentation](https://huggingface.co/docs/safetensors/index), and [Hugging Face Hub API](https://huggingface.co/docs/hub/api).
+
+## Publishing updates
+
+Keep the private signing key and a secure backup outside Git. Increment the version in both Tauri and package manifests and lockfiles. Push the matching `vX.Y.Z` tag. Review the GitHub release job and test the installers. On the signing machine, use PowerShell 7.4 or later at the repository root and supply the two SHA-256 values from the trusted build log.
+
+```powershell
+./scripts/publish-update.ps1 -MacSha256 <app.tar.gz digest> -WindowsSha256 <setup.exe digest> -Publish
+```
+
+Omit `-Publish` to prepare the manifest locally. The script signs the verified packages with the key in `%LOCALAPPDATA%\LoadedLLM-ReleaseKeys` and publishes only `latest.json` on the `updates` branch. Publishing makes this version available to everyone who checks for updates.
 
 ## Model logos
 

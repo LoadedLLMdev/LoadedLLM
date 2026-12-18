@@ -67,27 +67,21 @@ fn beta_api() -> Result<String, String> {
     let repo = BETA_REPO
         .filter(|_| beta_supported())
         .ok_or("Beta is unavailable in this build.")?;
-    Ok(format!("https://api.github.com/repos/{repo}/releases"))
+    Ok(format!("https://api.github.com/repos/{repo}/contents"))
 }
 
-fn request(
-    client: &Client,
-    url: &str,
-    token: Option<&str>,
-    asset: bool,
-) -> reqwest::blocking::RequestBuilder {
+fn request(client: &Client, url: &str, token: Option<&str>) -> reqwest::blocking::RequestBuilder {
     let req = client.get(url).header("User-Agent", "LoadedLLM");
     match token {
-        Some(t) => req.bearer_auth(t).header(
-            "Accept",
-            if asset {
-                "application/octet-stream"
-            } else {
-                "application/vnd.github+json"
-            },
-        ),
+        Some(t) => req
+            .bearer_auth(t)
+            .header("Accept", "application/vnd.github.raw+json"),
         None => req,
     }
+}
+
+fn private_url(api: &str, file: &str) -> String {
+    format!("{api}/{file}?ref=feed")
 }
 
 fn manifest(token: Option<&str>) -> Result<serde_json::Value, String> {
@@ -97,7 +91,7 @@ fn manifest(token: Option<&str>) -> Result<serde_json::Value, String> {
         .as_str()
         .ok_or("Missing update feed")?;
     let url = if token.is_some() {
-        format!("{}/latest", beta_api()?)
+        private_url(&beta_api()?, "latest.json")
     } else {
         url.to_owned()
     };
@@ -107,7 +101,7 @@ fn manifest(token: Option<&str>) -> Result<serde_json::Value, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    request(&client, &url, token, false)
+    request(&client, &url, token)
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|_| {
@@ -128,31 +122,32 @@ fn manifest(token: Option<&str>) -> Result<serde_json::Value, String> {
     if token.is_none() {
         return Ok(json);
     }
-    beta_manifest(&json, &beta_api()?)
+    beta_manifest(json, &beta_api()?)
 }
 
-fn beta_manifest(json: &serde_json::Value, api: &str) -> Result<serde_json::Value, String> {
-    let mut release: serde_json::Value =
-        serde_json::from_str(json["body"].as_str().ok_or("Missing beta manifest")?)
-            .map_err(|_| "Invalid beta manifest")?;
+fn beta_manifest(mut release: serde_json::Value, api: &str) -> Result<serde_json::Value, String> {
     let version = release["version"].as_str().ok_or("Missing beta version")?;
-    if json["tag_name"] != format!("beta-{version}") || !version.contains('-') {
+    if !version
+        .split_once('-')
+        .is_some_and(|(_, n)| n.parse::<u32>().is_ok())
+    {
         return Err("Unexpected beta version".into());
     }
-    let assets = json["assets"].as_array().ok_or("Missing beta packages")?;
     for (platform, name) in [
         ("darwin-aarch64", "LoadedLLM.app.tar.gz"),
         ("windows-x86_64", "LoadedLLM-Windows-x64-setup.exe"),
     ] {
-        let id = assets
-            .iter()
-            .find(|a| a["name"] == name)
-            .and_then(|a| a["id"].as_u64())
-            .ok_or("Missing beta installer")?;
         let entry = release["platforms"][platform]
             .as_object_mut()
             .ok_or("Missing beta platform")?;
-        entry.insert("url".into(), format!("{api}/assets/{id}").into());
+        if entry
+            .get("signature")
+            .and_then(|s| s.as_str())
+            .is_none_or(str::is_empty)
+        {
+            return Err("Missing beta signature".into());
+        }
+        entry.insert("url".into(), private_url(api, name).into());
     }
     Ok(release)
 }
@@ -203,8 +198,12 @@ fn check(app: &AppHandle, lib: &Library, token: Option<&str>) -> Result<Option<U
     if let Some(u) = &update {
         let url = u.download_url.as_str();
         let valid = if token.is_some() {
-            url.strip_prefix(&format!("{}/assets/", beta_api()?))
-                .is_some_and(|id| id.parse::<u64>().is_ok())
+            let name = if cfg!(target_os = "macos") {
+                "LoadedLLM.app.tar.gz"
+            } else {
+                "LoadedLLM-Windows-x64-setup.exe"
+            };
+            url == private_url(&beta_api()?, name)
         } else {
             url == package_url(&u.version)
         };
@@ -253,9 +252,10 @@ pub async fn install_update(
         const LIMIT: u64 = 128 * 1024 * 1024;
         let client = Client::builder()
             .timeout(Duration::from_secs(300))
-            .redirect(Policy::custom(|attempt| {
+            .redirect(Policy::custom(move |attempt| {
                 let url = attempt.url();
-                if attempt.previous().len() <= 3
+                if !beta
+                    && attempt.previous().len() <= 3
                     && url.scheme() == "https"
                     && matches!(
                         url.host_str(),
@@ -272,14 +272,9 @@ pub async fn install_update(
             }))
             .build()
             .map_err(|e| e.to_string())?;
-        let mut response = request(
-            &client,
-            update.download_url.as_str(),
-            token.as_deref(),
-            true,
-        )
-        .send()
-        .map_err(|_| "Update download failed.")?;
+        let mut response = request(&client, update.download_url.as_str(), token.as_deref())
+            .send()
+            .map_err(|_| "Update download failed.")?;
         if !response.status().is_success() || response.content_length().is_some_and(|n| n > LIMIT) {
             return Err("Update package is unavailable or too large.".into());
         }
@@ -326,30 +321,26 @@ mod tests {
     use crate::verification::TestDirectory;
 
     #[test]
-    fn private_packages_use_only_the_configured_asset_api() {
-        let mut input = serde_json::json!({
-            "tag_name":"beta-0.1.11-3",
-            "body":serde_json::json!({"version":"0.1.11-3","platforms":{
-                "darwin-aarch64":{"signature":"fixture","url":"https://example.org"},
-                "windows-x86_64":{"signature":"fixture"}
-            }}).to_string(),
-            "assets":[{"name":"LoadedLLM.app.tar.gz","id":123},{"name":"LoadedLLM-Windows-x64-setup.exe","id":456}]
-        });
-        let api = "https://api.github.com/repos/test/private/releases";
-        let release = beta_manifest(&input, api).unwrap();
+    fn private_packages_use_only_the_configured_api() {
+        let mut input = serde_json::json!({"version":"0.1.11-3","platforms":{
+            "darwin-aarch64":{"signature":"fixture","url":"https://example.org"},
+            "windows-x86_64":{"signature":"fixture"}
+        }});
+        let api = "https://api.github.com/repos/test/private/contents";
+        let release = beta_manifest(input.clone(), api).unwrap();
         assert_eq!(
             release["platforms"]["darwin-aarch64"]["url"],
-            format!("{api}/assets/123")
+            format!("{api}/LoadedLLM.app.tar.gz?ref=feed")
         );
         assert_eq!(
             release["platforms"]["windows-x86_64"]["url"],
-            format!("{api}/assets/456")
+            format!("{api}/LoadedLLM-Windows-x64-setup.exe?ref=feed")
         );
-        input["tag_name"] = "beta-0.1.11-4".into();
-        assert!(beta_manifest(&input, api).is_err());
-        input["tag_name"] = "beta-0.1.11-3".into();
-        input["assets"][1]["id"] = "../other".into();
-        assert!(beta_manifest(&input, api).is_err());
+        input["version"] = "0.1.11".into();
+        assert!(beta_manifest(input.clone(), api).is_err());
+        input["version"] = "0.1.11-3".into();
+        input["platforms"]["darwin-aarch64"]["signature"] = "".into();
+        assert!(beta_manifest(input, api).is_err());
         assert!(access(false).unwrap().is_none());
     }
 

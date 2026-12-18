@@ -1,0 +1,165 @@
+name: Private beta
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+permissions:
+  contents: read
+concurrency:
+  group: private-beta
+  cancel-in-progress: false
+jobs:
+  source:
+    if: github.event.repository.private == false && github.repository == 'LoadedLLMdev/LoadedLLM' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+      version: ${{ steps.pin.outputs.version }}
+    steps:
+      - id: pin
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          [[ $sha =~ ^[a-f0-9]{40}$ ]]
+          base=$(curl -fsS "https://raw.githubusercontent.com/LoadedLLMdev/LoadedLLM/$sha/src-tauri/tauri.conf.json" | jq -r .version)
+          [[ $base =~ ^([0-9]+\.[0-9]+\.)([0-9]+)$ ]]
+          echo "version=${BASH_REMATCH[1]}$((BASH_REMATCH[2]+1))-$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --target aarch64-apple-darwin --bundles dmg
+          - os: windows-latest
+            args: --bundles nsis
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      LOADEDLLM_BETA_REPO: ${{ secrets.BETA_REPO }}
+      LOADEDLLM_BETA_PUBKEY: "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM2MDU0OUM5OEY2MUM0RTAKUldUZ3hHR1B5VWtGTmkzYndIN09BK1FVQTU2TFJiOG5ITzJvaEZGTGRibnB3OVhWSEdsMUJ2ZTgK"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LoadedLLMdev/LoadedLLM
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - run: npm ci
+      - name: Check beta configuration
+        shell: bash
+        run: test -n "$LOADEDLLM_BETA_REPO"
+      - name: Test updater
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- updates::tests credentials::tests --test-threads=1
+      - name: Build private installer
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: |
+          set -euo pipefail
+          node -e "require('fs').writeFileSync('beta.json', JSON.stringify({version:process.env.VERSION}))"
+          npm run tauri -- build --config beta.json ${{ matrix.args }} --ci -- --locked
+          mkdir packages
+      - if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg packages/LoadedLLM-Apple-Silicon.dmg
+          hdiutil verify packages/*.dmg
+          mountpoint=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" packages/*.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          app="$mountpoint/LoadedLLM.app"
+          lipo "$app/Contents/MacOS/loadedllm" -verify_arch arm64
+          codesign --verify --deep --strict --verbose "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+          COPYFILE_DISABLE=1 tar -czf packages/LoadedLLM.app.tar.gz -C "$mountpoint" LoadedLLM.app
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: cp src-tauri/target/release/bundle/nsis/*.exe packages/LoadedLLM-Windows-x64-setup.exe
+      - name: Encrypt before leaving the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ $RUNNER_OS == macOS ]]; then export PATH="$(brew --prefix openssl@3)/bin:$PATH"; fi
+          mkdir sealed
+          for package in packages/*; do
+            openssl cms -encrypt -binary -aes256 -in "$package" -outform DER -out "sealed/$(basename "$package").cms" .github/beta/transport.pem
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          path: sealed/
+          name: installer-${{ runner.os }}
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  publish:
+    needs: [source, build]
+    runs-on: ubuntu-latest
+    environment: private-beta
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      SOURCE: ${{ needs.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit
+        working-directory: .github/beta
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: installer-*
+          path: sealed
+          merge-multiple: true
+      - name: Unseal the three expected packages
+        env:
+          TRANSPORT_KEY: ${{ secrets.TRANSPORT_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir packages
+          for file in LoadedLLM-Apple-Silicon.dmg LoadedLLM.app.tar.gz LoadedLLM-Windows-x64-setup.exe; do
+            openssl cms -decrypt -binary -inform DER -in "sealed/$file.cms" -inkey <(printf '%s\n' "$TRANSPORT_KEY") -out "packages/$file"
+            test -s "packages/$file"
+            test "$(stat -c %s "packages/$file")" -lt 100000000
+          done
+      - name: Sign with isolated beta key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.BETA_SIGNING_KEY }}
+        run: node .github/beta/sign.mjs
+      - name: Replace the dedicated private feed snapshot
+        env:
+          DEPLOY_KEY: ${{ secrets.BETA_DEPLOY_KEY }}
+          DESTINATION: ${{ secrets.BETA_REPO }}
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote https://github.com/LoadedLLMdev/LoadedLLM.git refs/heads/main | cut -f1)" = "$SOURCE"
+          # Only deliver to a repository that is inaccessible without authentication.
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$DESTINATION")" = 404
+          umask 077
+          key="$RUNNER_TEMP/deploy"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"
+          cp manifest.json packages/latest.json
+          cd packages
+          sha256sum *.dmg *.tar.gz *.exe > SHA256SUMS.txt
+          git init -b feed
+          git remote add beta "git@github.com:$DESTINATION.git"
+          old=$(git ls-remote beta refs/heads/feed | cut -f1)
+          git add *.dmg *.tar.gz *.exe SHA256SUMS.txt latest.json
+          git -c user.name="LoadedLLM Team" -c user.email=dev@loadedllm.invalid commit -qm "Private beta $VERSION from $SOURCE"
+          # The feed is one generated snapshot, never a developer branch.
+          git push --force-with-lease="refs/heads/feed:$old" beta HEAD:refs/heads/feed

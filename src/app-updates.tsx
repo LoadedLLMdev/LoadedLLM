@@ -1,12 +1,14 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, RefreshCw } from 'lucide-react';
+import { ArrowDownToLine, FlaskConical, RefreshCw } from 'lucide-react';
 
 const day = 24 * 60 * 60 * 1000;
 
 export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: boolean, report: (s: string, error: boolean) => void) {
   const [automatic, setAutomatic] = useState(() => localStorage.getItem('autoUpdates') !== 'off');
+  const [supported, setSupported] = useState<boolean | null>(null);
+  const [beta, setBeta] = useState(false);
   const [version, setVersion] = useState('');
   const [available, setAvailable] = useState('');
   const [phase, setPhase] = useState<'idle'|'checking'|'current'|'installing'|'error'>('idle');
@@ -20,7 +22,12 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
   const desktop = isTauri();
 
   useEffect(() => {
-    if (desktop) void getVersion().then(setVersion).catch(() => {});
+    if (!desktop) return;
+    void invoke<boolean>('beta_supported').then(enabled => {
+      setBeta(enabled && localStorage.getItem('updateChannel') === 'beta');
+      setSupported(enabled);
+    }).catch(() => setSupported(false));
+    void getVersion().then(setVersion).catch(() => {});
   }, [desktop]);
 
   const check = useCallback(async (background: boolean) => {
@@ -28,7 +35,7 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     running.current = true;
     if (!background) setPhase('checking');
     try {
-      const next = await invoke<string | null>('check_update');
+      const next = await invoke<string | null>('check_update', {beta});
       const now = Date.now();
       setLaterUntil(until => until <= now ? 0 : until);
       setAvailable(next || '');
@@ -42,16 +49,16 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     } finally {
       running.current = false;
     }
-  }, [online, desktop]);
+  }, [online, desktop, beta]);
 
   useEffect(() => {
-    if (!automatic || !online || !desktop) return;
+    if (!automatic || !online || !desktop || supported === null) return;
     let timer: number;
     function schedule() {
       window.clearTimeout(timer);
       const now = Date.now();
       if (now >= nextCheck.current) {
-        nextCheck.current = now + day;
+        nextCheck.current = now + (beta ? 15 * 60_000 : day);
         void check(true);
       }
       timer = window.setTimeout(schedule, nextCheck.current - now);
@@ -62,7 +69,7 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
       window.clearTimeout(timer);
       window.removeEventListener('focus', schedule);
     };
-  }, [automatic, online, desktop, check]);
+  }, [automatic, online, desktop, check, supported, beta]);
 
   useEffect(() => {
     if (!laterUntil) return;
@@ -102,12 +109,33 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     try {
       const channel = new Channel<number>();
       channel.onmessage = setProgress;
-      await invoke('install_update', {version: available, progress: channel});
+      await invoke('install_update', {version: available, progress: channel, beta});
     } catch (e) {
       setAvailable('');
       setError(String(e));
       setPhase('error');
       report(String(e), true);
+    } finally {
+      running.current = false;
+    }
+  }
+
+  async function connect(token: string) {
+    if (running.current) return;
+    running.current = true;
+    setPhase('checking');
+    setPrompt(false);
+    setAvailable('');
+    try {
+      await invoke('set_beta_access', {token});
+      localStorage.setItem('updateChannel', token ? 'beta' : 'stable');
+      setBeta(Boolean(token));
+      setPhase('idle');
+      nextCheck.current = 0;
+      report(token ? 'Private beta connected.' : 'Stable updates enabled. Beta access removed.', false);
+    } catch (e) {
+      setError(String(e));
+      setPhase('error');
     } finally {
       running.current = false;
     }
@@ -127,9 +155,9 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     installing ? progress === 100 ? 'Verifying and installing…' : 'Downloading update… ' + progress + '%' :
     available ? 'Version ' + available + ' is available. ' + (occupied ? 'Finish active jobs before restarting.' : 'LoadedLLM will restart.') :
     phase === 'current' ? 'You’re up to date.' : 'Check GitHub for a newer version of the app.';
-  return {automatic, version, available, phase, installing, progress, show, status, later, install, toggle,
+  return {automatic, beta, supported, connect, online, version, available, phase, installing, progress, show, status, later, install, toggle,
     action: available ? install : () => check(false),
-    disabled: !desktop || !online || installing || phase === 'checking' || (!!available && !(ready && candidate))};
+    disabled: !desktop || supported === null || !online || installing || phase === 'checking' || (!!available && !(ready && candidate))};
 }
 
 type Updates = ReturnType<typeof useAppUpdates>;
@@ -152,9 +180,27 @@ export function UpdateNotice({updates: u}: {updates: Updates}) {
 }
 
 export function AppUpdates({updates: u}: {updates: Updates}) {
+  const [token, setToken] = useState('');
+  const busy = u.installing || u.phase === 'checking';
   return <section>
     <header><h2>App updates</h2></header>
     <div className="pref-group">
+      {u.supported && <div className="pref-row pref-token">
+        <FlaskConical/>
+        <div>
+          <strong>{u.beta ? 'Private beta' : 'Stable updates'}</strong>
+          <p>{u.beta ? 'Only signed test builds. Returning to stable waits for a newer public version.' :
+            'Join the private beta with a fine-grained GitHub token. Grant Contents read access only to LoadedLLM-beta.'}</p>
+        </div>
+        <div className="pref-actions pref-token-controls">
+          <input type="password" autoComplete="off" spellCheck={false} className="pref-input"
+            aria-label="Private beta read token" placeholder={u.beta ? 'Replace token…' : 'github_pat_…'}
+            value={token} disabled={busy || !u.online} onChange={e => setToken(e.target.value)}/>
+          <button className="pref-add" disabled={busy || !u.online || !token.trim()}
+            onClick={() => {void u.connect(token.trim()); setToken('');}}>{u.beta ? 'Replace' : 'Join beta'}</button>
+          {u.beta && <button disabled={busy} onClick={() => {void u.connect(''); setToken('');}}>Leave beta</button>}
+        </div>
+      </div>}
       <div className="pref-row pref-backup">
         <RefreshCw className={u.phase === 'checking' || u.installing ? 'spin' : ''}/>
         <div><strong>LoadedLLM {u.version}</strong><p role="status">{u.status}</p></div>
@@ -164,7 +210,7 @@ export function AppUpdates({updates: u}: {updates: Updates}) {
       </div>
       <div className="pref-row">
         <ArrowDownToLine/>
-        <div><strong>Automatically check for updates</strong><p id="updates-help">Check GitHub on launch and every 24 hours while online. You choose when to install.</p></div>
+        <div><strong>Automatically check for updates</strong><p id="updates-help">Check GitHub on launch and every {u.beta ? '15 minutes' : '24 hours'} while online. You choose when to install.</p></div>
         <button role="switch" aria-label="Automatically check for updates" aria-describedby="updates-help" aria-checked={u.automatic} onClick={u.toggle}/>
       </div>
     </div>

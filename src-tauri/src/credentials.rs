@@ -1,4 +1,4 @@
-//! The only persistent secret is the current user's LoadedLLM Hugging Face entry.
+//! Separate OS vault entries for Hugging Face and private beta access.
 //! Never return a token (or OS diagnostics containing one) over IPC.
 use crate::secure_fs::{require_single_link, Directory, FileAccess};
 use std::{
@@ -21,6 +21,30 @@ trait Store {
 }
 
 struct Native<'a>(&'a str);
+const BETA: Native = Native("app.loadedllm.library.beta");
+
+pub fn beta_token() -> Result<Option<String>> {
+    BETA.get()
+}
+
+pub fn set_beta(token: &str) -> Result<()> {
+    if token.is_empty() {
+        BETA.remove()
+    } else {
+        save(&BETA, token)
+    }
+}
+
+impl Native<'_> {
+    fn account(&self) -> &'static str {
+        if self.0 == BETA.0 {
+            "GitHub beta"
+        } else {
+            "Hugging Face"
+        }
+    }
+}
+
 const STORE: Native = Native("app.loadedllm.library.huggingface");
 
 #[cfg(windows)]
@@ -68,7 +92,7 @@ mod windows {
         }
         fn put(&self, token: &str) -> Result<()> {
             let mut name = target(self.0);
-            let mut user = target("Hugging Face");
+            let mut user = target(self.account());
             let item = CREDENTIALW {
                 Type: CRED_TYPE_GENERIC,
                 Persist: CRED_PERSIST_LOCAL_MACHINE,
@@ -99,7 +123,7 @@ mod windows {
 #[cfg(target_os = "macos")]
 impl Store for Native<'_> {
     fn get(&self) -> Result<Option<String>> {
-        match security_framework::passwords::get_generic_password(self.0, "Hugging Face") {
+        match security_framework::passwords::get_generic_password(self.0, self.account()) {
             Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| INVALID),
             Err(e) if e.code() == -25300 => Ok(None), // errSecItemNotFound
             Err(_) => Err(VAULT),
@@ -108,13 +132,13 @@ impl Store for Native<'_> {
     fn put(&self, token: &str) -> Result<()> {
         security_framework::passwords::set_generic_password(
             self.0,
-            "Hugging Face",
+            self.account(),
             token.as_bytes(),
         )
         .map_err(|_| VAULT)
     }
     fn remove(&self) -> Result<()> {
-        match security_framework::passwords::delete_generic_password(self.0, "Hugging Face") {
+        match security_framework::passwords::delete_generic_password(self.0, self.account()) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == -25300 => Ok(()),
             Err(_) => Err(VAULT),

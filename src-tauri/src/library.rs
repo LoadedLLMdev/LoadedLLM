@@ -22,6 +22,7 @@ use std::{
 pub struct Inner {
     pub catalog: Catalog,
     pub(crate) revision: u64,
+    token_issue: Option<&'static str>,
 }
 
 pub struct Library {
@@ -29,6 +30,7 @@ pub struct Library {
     pub data_dir: PathBuf,
     pub archive: Mutex<crate::archive::ArchiveState>,
     pub quant: Mutex<crate::quantize::QuantState>,
+    credential_lock: Mutex<()>,
     database: Database,
     _lock: File,
     scanning: AtomicBool,
@@ -61,6 +63,7 @@ pub struct View {
     drives: BTreeMap<String, DriveSpace>,
     archive_store: String,
     hf_token_configured: bool,
+    hf_token_issue: Option<&'static str>,
 }
 
 // The pack index and shared chunks must stay together, even when the user
@@ -105,17 +108,16 @@ impl Library {
             download.speed = 0;
         }
         database.save(&catalog)?;
-        if let Ok(raw) = std::fs::read_to_string(dir.join("hf_token")) {
-            hub::set_token(Some(raw));
-        }
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
                 catalog,
                 revision: 1,
+                token_issue: None,
             }),
             data_dir: dir,
             archive: Mutex::new(crate::archive::ArchiveState::default()),
             quant: Mutex::new(crate::quantize::QuantState::default()),
+            credential_lock: Mutex::new(()),
             database,
             _lock: lock,
             scanning: AtomicBool::new(false),
@@ -216,30 +218,30 @@ impl Library {
             drives: self.drives.lock().unwrap().clone(),
             archive_store,
             hf_token_configured: hub::has_token(),
+            hf_token_issue: inner.token_issue,
         })
     }
 
+    fn load_token(&self) {
+        let _guard = self.credential_lock.lock().unwrap();
+        let result = crate::credentials::load(&self.data_dir);
+        let mut inner = self.inner.lock().unwrap();
+        inner.token_issue = result.as_ref().err().copied();
+        hub::set_token(result.ok().flatten());
+        inner.revision += 1;
+    }
+
     pub fn set_hf_token(&self, token: String) -> Result<bool, String> {
+        let _guard = self.credential_lock.lock().unwrap();
         let trimmed = token.trim();
-        let path = self.data_dir.join("hf_token");
-        if trimmed.is_empty() {
-            let _ = std::fs::remove_file(&path);
-            hub::set_token(None);
-            self.inner.lock().unwrap().revision += 1;
-            return Ok(false);
+        let result = crate::credentials::update(&self.data_dir, trimmed);
+        let mut inner = self.inner.lock().unwrap();
+        inner.token_issue = result.as_ref().err().copied();
+        inner.revision += 1;
+        if result.is_ok() || trimmed.is_empty() {
+            hub::set_token((!trimmed.is_empty()).then(|| trimmed.to_owned()));
         }
-        if trimmed.len() > 512 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err("Invalid Hugging Face token format.".into());
-        }
-        let tmp = self.data_dir.join("hf_token.tmp");
-        std::fs::write(&tmp, trimmed).map_err(|e| format!("Failed to save token: {e}"))?;
-        if path.exists() {
-            let _ = std::fs::remove_file(&path);
-        }
-        std::fs::rename(&tmp, &path).map_err(|e| format!("Failed to save token: {e}"))?;
-        hub::set_token(Some(trimmed.to_owned()));
-        self.inner.lock().unwrap().revision += 1;
-        Ok(true)
+        result.map(|_| !trimmed.is_empty()).map_err(str::to_owned)
     }
 
     pub fn activity(&self, scanning: bool) {
@@ -571,6 +573,7 @@ impl Record {
 pub fn watcher(library: &Arc<Library>) {
     let library = Arc::clone(library);
     thread::spawn(move || {
+        library.load_token();
         crate::transfers::finish_interrupted_cancellations(&library);
         library.request_scan(true);
         loop {

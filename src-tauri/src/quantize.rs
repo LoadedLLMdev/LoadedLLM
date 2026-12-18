@@ -5,7 +5,7 @@ use crate::{
     scanner,
     secure_fs::{self, FileAccess},
 };
-use flate2::read::{DeflateDecoder, GzDecoder};
+use crate::quant_package;
 use llma::{
     recipe::{
         build_recipe_from_headers, builtin_presets, load_recipes, recipes_dir, save_recipe,
@@ -18,9 +18,8 @@ use reqwest::{blocking::Client, redirect};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -33,11 +32,6 @@ use std::{
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(windows)]
-const QUANTIZER_BIN: &str = "llama-quantize.exe";
-#[cfg(not(windows))]
-const QUANTIZER_BIN: &str = "llama-quantize";
-const MAX_ZIP_BYTES: u64 = 160 * 1024 * 1024;
 const MAX_IMATRIX_BYTES: u64 = 256 * 1024 * 1024;
 
 static QUANT_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -69,6 +63,7 @@ pub struct QuantJobStatus {
 
 #[derive(Default)]
 pub struct QuantState {
+    reinstall: bool,
     pub job: Option<QuantJobStatus>,
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -78,7 +73,7 @@ pub struct QuantState {
 pub struct QuantToolInfo {
     pub installed: bool,
     pub path: Option<String>,
-    pub source: String, // "bundled" | "local" | "path" | "missing"
+    pub source: String,
     pub job: Option<QuantJobStatus>,
 }
 
@@ -111,37 +106,12 @@ pub struct QuantStartRequest {
     pub source_repo: Option<String>,
 }
 
-/// Resolve `llama-quantize.exe`:
-/// 1. Bundled side-by-side `<exe_dir>\tools\llama-quantize.exe` (works 100% offline when sharing the app!)
-/// 2. App-installed `%LOCALAPPDATA%\app.loadedllm.library\tools\llama-quantize.exe`
-/// 3. System `PATH`
-pub fn find_quantizer(library: &Library) -> (Option<PathBuf>, &'static str) {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let bundled = dir.join("tools").join(QUANTIZER_BIN);
-            if bundled.is_file() {
-                return (Some(bundled), "bundled");
-            }
-        }
-    }
-    let local = library.data_dir.join("tools").join(QUANTIZER_BIN);
-    if local.is_file() {
-        return (Some(local), "local");
-    }
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join(QUANTIZER_BIN);
-            if cand.is_file() {
-                return (Some(cand), "path");
-            }
-        }
-    }
-    (None, "missing")
-}
-
 pub fn tool_info(library: &Library) -> QuantToolInfo {
-    let (path, source) = find_quantizer(library);
-    let job = library.quant.lock().unwrap().job.clone();
+    let state = library.quant.lock().unwrap();
+    let path = quant_package::native().ok().map(|p| p.path(library))
+        .filter(|p| !state.reinstall && p.is_file());
+    let source = if path.is_some() { "local" } else { "missing" };
+    let job = state.job.clone();
     QuantToolInfo {
         installed: path.is_some(),
         path: path.map(|p| p.to_string_lossy().into_owned()),
@@ -194,7 +164,7 @@ fn github_client() -> Result<Client, String> {
                     "release-assets.githubusercontent.com",
                 ]
                 .iter()
-                .any(|d| host == *d || host.strip_suffix(d).is_some_and(|s| s.ends_with('.')))
+                .any(|d| host == *d)
             });
             if attempt.previous().len() >= 8
                 || attempt.url().scheme() != "https"
@@ -210,322 +180,13 @@ fn github_client() -> Result<Client, String> {
         .map_err(|e| e.to_string())
 }
 
-fn is_wanted_tool_file(base: &str) -> bool {
-    let lower = base.to_ascii_lowercase();
-    #[cfg(windows)]
-    {
-        lower == "llama-quantize.exe" || lower.ends_with(".dll")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        lower == "llama-quantize"
-            || lower.ends_with(".dylib")
-            || lower.ends_with(".metal")
-            || lower.ends_with(".metallib")
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        lower == "llama-quantize" || lower.ends_with(".so") || lower.contains(".so.")
-    }
-}
-
-fn write_extracted_tool(dest_dir: &Path, base: &str, bytes: &[u8]) -> Result<(), String> {
-    let target = dest_dir.join(base);
-    let tmp = dest_dir.join(format!("{base}.tmp"));
-    {
-        let mut f = File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if base.eq_ignore_ascii_case(QUANTIZER_BIN) {
-            0o755
-        } else {
-            0o644
-        };
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
-    }
-    if target.exists() {
-        let _ = fs::remove_file(&target);
-    }
-    fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Minimal pure-Rust `.tar.gz` extractor for macOS/Linux `llama.cpp` releases.
-#[cfg_attr(windows, allow(dead_code))]
-fn extract_llama_quantize_targz(gz_bytes: &[u8], dest_dir: &Path) -> Result<Vec<String>, String> {
-    let dec = GzDecoder::new(gz_bytes);
-    let mut tar = Vec::new();
-    dec.take(MAX_ZIP_BYTES * 2)
-        .read_to_end(&mut tar)
-        .map_err(|e| format!("Failed to decompress tar.gz archive: {e}"))?;
-    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-
-    let mut pos = 0usize;
-    let mut extracted = Vec::new();
-    while pos + 512 <= tar.len() {
-        let header = &tar[pos..pos + 512];
-        pos += 512;
-        if header.iter().all(|&b| b == 0) {
-            break;
-        }
-        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
-        let name = std::str::from_utf8(&header[..name_end]).unwrap_or("");
-        let size_end = header[124..136]
-            .iter()
-            .position(|&b| b == 0 || b == b' ')
-            .unwrap_or(12);
-        let size_str = std::str::from_utf8(&header[124..124 + size_end])
-            .unwrap_or("0")
-            .trim();
-        let size = usize::from_str_radix(size_str, 8).unwrap_or(0);
-        let typeflag = header[156];
-        let padded = size.div_ceil(512) * 512;
-        if pos + size > tar.len() {
-            break;
-        }
-        if matches!(typeflag, 0 | b'0') && size > 0 && size <= 128 * 1024 * 1024 {
-            let base = name.rsplit('/').next().unwrap_or(name);
-            if is_wanted_tool_file(base) && secure_fs::validate_segment(OsStr::new(base)).is_ok() {
-                write_extracted_tool(dest_dir, base, &tar[pos..pos + size])?;
-                extracted.push(base.to_owned());
-            }
-        }
-        pos = pos.saturating_add(padded);
-    }
-
-    if !extracted
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case(QUANTIZER_BIN))
-    {
-        return Err(format!(
-            "Downloaded llama.cpp release did not contain {QUANTIZER_BIN}."
-        ));
-    }
-    Ok(extracted)
-}
-
-/// Minimal, bounds-checked pure-Rust ZIP extractor (Stored=0 and Deflate=8) that extracts ONLY
-/// `llama-quantize` and its shared libraries into `dest_dir` with strict filename validation.
-fn extract_llama_quantize_zip(zip_bytes: &[u8], dest_dir: &Path) -> Result<Vec<String>, String> {
-    // Locate End of Central Directory (EOCD) signature 0x06054b50
-    let min_eocd = 22usize;
-    if zip_bytes.len() < min_eocd {
-        return Err("Downloaded ZIP is truncated.".into());
-    }
-    let search_start = zip_bytes.len().saturating_sub(65_557);
-    let mut eocd_pos = None;
-    for i in (search_start..=zip_bytes.len() - min_eocd).rev() {
-        if zip_bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
-            eocd_pos = Some(i);
-            break;
-        }
-    }
-    let eocd = eocd_pos.ok_or_else(|| "Invalid ZIP archive (missing EOCD).".to_owned())?;
-    let total_entries = u16::from_le_bytes([zip_bytes[eocd + 10], zip_bytes[eocd + 11]]) as usize;
-    let cd_offset = u32::from_le_bytes([
-        zip_bytes[eocd + 16],
-        zip_bytes[eocd + 17],
-        zip_bytes[eocd + 18],
-        zip_bytes[eocd + 19],
-    ]) as usize;
-
-    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-
-    let mut pos = cd_offset;
-    let mut extracted = Vec::new();
-    for _ in 0..total_entries {
-        if pos + 46 > zip_bytes.len() || zip_bytes[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
-            return Err("Corrupted ZIP central directory.".into());
-        }
-        let method = u16::from_le_bytes([zip_bytes[pos + 10], zip_bytes[pos + 11]]);
-        let comp_size = u32::from_le_bytes([
-            zip_bytes[pos + 20],
-            zip_bytes[pos + 21],
-            zip_bytes[pos + 22],
-            zip_bytes[pos + 23],
-        ]) as usize;
-        let uncomp_size = u32::from_le_bytes([
-            zip_bytes[pos + 24],
-            zip_bytes[pos + 25],
-            zip_bytes[pos + 26],
-            zip_bytes[pos + 27],
-        ]) as usize;
-        let name_len = u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
-        let extra_len = u16::from_le_bytes([zip_bytes[pos + 30], zip_bytes[pos + 31]]) as usize;
-        let comment_len = u16::from_le_bytes([zip_bytes[pos + 32], zip_bytes[pos + 33]]) as usize;
-        let local_off = u32::from_le_bytes([
-            zip_bytes[pos + 42],
-            zip_bytes[pos + 43],
-            zip_bytes[pos + 44],
-            zip_bytes[pos + 45],
-        ]) as usize;
-
-        if pos + 46 + name_len > zip_bytes.len() {
-            return Err("Truncated ZIP entry name.".into());
-        }
-        let raw_name = String::from_utf8_lossy(&zip_bytes[pos + 46..pos + 46 + name_len]).into_owned();
-        pos += 46 + name_len + extra_len + comment_len;
-
-        let base = raw_name
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("")
-            .to_owned();
-        let wanted = is_wanted_tool_file(&base);
-        if !wanted || uncomp_size > 128 * 1024 * 1024 {
-            continue;
-        }
-        secure_fs::validate_segment(OsStr::new(&base)).map_err(|e| e.to_string())?;
-
-        if local_off + 30 > zip_bytes.len()
-            || zip_bytes[local_off..local_off + 4] != [0x50, 0x4b, 0x03, 0x04]
-        {
-            return Err("Corrupted ZIP local header.".into());
-        }
-        let l_name_len =
-            u16::from_le_bytes([zip_bytes[local_off + 26], zip_bytes[local_off + 27]]) as usize;
-        let l_extra_len =
-            u16::from_le_bytes([zip_bytes[local_off + 28], zip_bytes[local_off + 29]]) as usize;
-        let data_start = local_off + 30 + l_name_len + l_extra_len;
-        let data_end = data_start
-            .checked_add(comp_size)
-            .filter(|&e| e <= zip_bytes.len())
-            .ok_or_else(|| "Truncated ZIP entry data.".to_owned())?;
-        let comp_slice = &zip_bytes[data_start..data_end];
-
-        let out_bytes = match method {
-            0 => comp_slice.to_vec(),
-            8 => {
-                let dec = DeflateDecoder::new(comp_slice);
-                let mut buf = Vec::with_capacity(uncomp_size);
-                dec.take((uncomp_size as u64) + 1)
-                    .read_to_end(&mut buf)
-                    .map_err(|e| format!("Failed to decompress {base}: {e}"))?;
-                if buf.len() != uncomp_size {
-                    return Err(format!("Decompressed size mismatch for {base}"));
-                }
-                buf
-            }
-            other => return Err(format!("Unsupported ZIP compression method {other} for {base}")),
-        };
-
-        write_extracted_tool(dest_dir, &base, &out_bytes)?;
-        extracted.push(base);
-    }
-
-    if !extracted
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case(QUANTIZER_BIN))
-    {
-        return Err(format!(
-            "Downloaded llama.cpp release did not contain {QUANTIZER_BIN}."
-        ));
-    }
-    Ok(extracted)
-}
-
-/// Download and install the official `ggml-org/llama.cpp` Windows CPU `llama-quantize.exe` + DLLs
-/// into `%LOCALAPPDATA%\app.loadedllm.library\tools\`.
 pub fn install_quantizer(library: &Library) -> Result<String, String> {
     if library.inner.lock().unwrap().catalog.offline {
-        return Err("Offline mode is on. Switch it off in Settings to download llama-quantize.".into());
+        return Err("Go online to install the verified quantizer.".into());
     }
-    let client = github_client()?;
-    let rel_resp = client
-        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .map_err(|e| format!("Could not check llama.cpp releases: {}", e.without_url()))?;
-    if !rel_resp.status().is_success() {
-        return Err(format!(
-            "GitHub returned HTTP {} while looking up llama.cpp releases.",
-            rel_resp.status().as_u16()
-        ));
-    }
-    let mut meta_bytes = Vec::new();
-    rel_resp
-        .take(8 * 1024 * 1024)
-        .read_to_end(&mut meta_bytes)
-        .map_err(|e| e.to_string())?;
-    let releases: Vec<serde_json::Value> =
-        serde_json::from_slice(&meta_bytes).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
-
-    let wanted_suffixes: &[&str] = {
-        #[cfg(windows)]
-        {
-            &["bin-win-cpu-x64.zip", "bin-win-avx2-x64.zip"]
-        }
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            &["bin-macos-arm64.tar.gz", "bin-macos-arm64.zip"]
-        }
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        {
-            &["bin-macos-x64.tar.gz", "bin-macos-x64.zip"]
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            &["bin-ubuntu-x64.tar.gz", "bin-ubuntu-x64.zip"]
-        }
-    };
-
-    // Find the newest non-draft release that actually has our platform archive
-    // (skips source-only tags like v1.2.0 or in-progress CI builds).
-    let (tag, asset_name, dl_url) = releases
-        .iter()
-        .filter(|rel| !rel["draft"].as_bool().unwrap_or(false))
-        .find_map(|rel| {
-            let assets = rel["assets"].as_array()?;
-            let chosen = wanted_suffixes.iter().find_map(|suffix| {
-                assets.iter().find(|a| {
-                    a["name"]
-                        .as_str()
-                        .is_some_and(|n| n.to_ascii_lowercase().ends_with(suffix))
-                })
-            })?;
-            let name = chosen["name"].as_str()?.to_owned();
-            let url = chosen["browser_download_url"].as_str()?.to_owned();
-            let tag = rel["tag_name"].as_str().unwrap_or("latest").to_owned();
-            Some((tag, name, url))
-        })
-        .ok_or_else(|| {
-            "Could not find a matching llama.cpp release archive for this platform.".to_owned()
-        })?;
-
-    let zip_resp = client
-        .get(dl_url)
-        .send()
-        .map_err(|e| format!("Failed to download llama.cpp: {}", e.without_url()))?;
-    if !zip_resp.status().is_success() {
-        return Err(format!(
-            "Failed to download llama.cpp (HTTP {}).",
-            zip_resp.status().as_u16()
-        ));
-    }
-    let mut zip_bytes = Vec::new();
-    zip_resp
-        .take(MAX_ZIP_BYTES + 1)
-        .read_to_end(&mut zip_bytes)
-        .map_err(|e| e.to_string())?;
-    if zip_bytes.len() as u64 > MAX_ZIP_BYTES {
-        return Err("Downloaded llama.cpp archive exceeded safety size limit.".into());
-    }
-
-    let tools_dir = library.data_dir.join("tools");
-    let extracted = if asset_name.to_ascii_lowercase().ends_with(".tar.gz") {
-        extract_llama_quantize_targz(&zip_bytes, &tools_dir)?
-    } else {
-        extract_llama_quantize_zip(&zip_bytes, &tools_dir)?
-    };
-    Ok(format!(
-        "Installed llama-quantize ({tag}, {} files) into {}",
-        extracted.len(),
-        tools_dir.display()
-    ))
+    let message = quant_package::native()?.install(library, github_client()?)?;
+    library.quant.lock().unwrap().reinstall = false;
+    Ok(message)
 }
 
 /// One-time online helper: fetches Unsloth's `imatrix.gguf` (if published) + scrapes ONLY the
@@ -797,11 +458,11 @@ fn clean_filename_stem(title: &str) -> String {
 /// Start an offline quantization job in the background (works from either an active BF16 GGUF on disk
 /// OR directly from an archived BF16 GGUF in the `llma` Pack Store with automatic temp cleanup).
 pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<(), String> {
-    let (quantizer_opt, _) = find_quantizer(library);
-    let quantizer_exe = quantizer_opt.ok_or_else(|| {
-        "llama-quantize.exe is not installed yet. Click 'Install quantizer' first (one-time ~18 MB download)."
-            .to_owned()
+    let package = quant_package::native()?;
+    let tools = package.prepare(library).inspect_err(|_| {
+        library.quant.lock().unwrap().reinstall = true;
     })?;
+    let quantizer_exe = tools.path().join(package.executable);
 
     // Resolve recipe (cached Unsloth header recipe first, otherwise built-in preset)
     let store_dir = library.archive_store_dir();
@@ -1004,13 +665,15 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
             .and_then(|n| n.to_str())
             .unwrap_or_default();
         let allow_requant = !is_high_precision_gguf_name(input_name);
+        // Keep the private verified tool directory alive until the child exits.
         let mut cmd = Command::new(&quantizer_exe);
+        cmd.current_dir(tools.path());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
         if allow_requant {
             cmd.arg("--allow-requantize");
         }
@@ -1028,7 +691,7 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                fail(format!("Failed to launch llama-quantize.exe: {e}"), false);
+                fail(format!("Failed to launch llama-quantize: {e}"), false);
                 return;
             }
         };

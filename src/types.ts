@@ -75,6 +75,7 @@ export interface Catalog {
   drives?: Record<string, { free: number; total: number }>;
   archiveStore?: string;
   hfTokenConfigured?: boolean;
+  hfTokenIssue?: string | null;
 }
 
 export interface ArchiveProgress {

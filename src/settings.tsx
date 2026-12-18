@@ -102,19 +102,20 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
           <KeyRound/>
           <div>
             <strong>Hugging Face access token</strong>
+            {catalog.hfTokenIssue && <p role="alert">{catalog.hfTokenIssue}</p>}
             <p id="hf-token-help">
               {catalog.hfTokenConfigured
-                ? 'Token saved locally. Used for gated repositories like Llama and official Gemma.'
-                : 'Optional. Required only for gated repositories (Llama, official Gemma, etc.).'}
+                ? 'Saved in secure system storage for gated repositories.'
+                : 'Optional for gated models. Saved in Windows Credential Manager or macOS Keychain.'}
             </p>
           </div>
           <div className="pref-actions pref-token-controls">
-            <input type="password" className="pref-input" aria-label="Hugging Face access token" aria-describedby="hf-token-help"
+            <input autoComplete="off" spellCheck={false} type="password" className="pref-input" aria-label="Hugging Face access token" aria-describedby="hf-token-help"
               placeholder={catalog.hfTokenConfigured ? 'Paste new token to replace…' : 'hf_…'}
               value={hfToken} disabled={!!pending} onChange={e => setHfToken(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && hfToken.trim()) void run('set_hf_token', {token: hfToken}); }}/>
             <button disabled={!!pending || !hfToken.trim()} onClick={() => run('set_hf_token', {token: hfToken})}>Save</button>
-            {catalog.hfTokenConfigured && <button className="pref-remove" disabled={!!pending} onClick={() => run('set_hf_token', {token: ''})}>Clear</button>}
+            {(catalog.hfTokenConfigured || catalog.hfTokenIssue) && <button className="pref-remove" disabled={!!pending} onClick={() => run('set_hf_token', {token: ''})}>Clear</button>}
           </div>
         </div>
       </div>

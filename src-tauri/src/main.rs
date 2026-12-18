@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod archive;
+mod credentials;
 mod database;
 mod formats;
 mod hub;
@@ -8,6 +9,7 @@ mod library;
 mod metadata;
 mod model;
 mod model_delete;
+mod quant_package;
 mod quantize;
 mod scanner;
 mod secure_fs;
@@ -932,8 +934,9 @@ async fn search_hub(
 }
 
 #[tauri::command]
-fn set_hf_token(state: AppLibrary<'_>, token: String) -> Result<bool, String> {
-    state.set_hf_token(token)
+async fn set_hf_token(state: AppLibrary<'_>, token: String) -> Result<bool, String> {
+    let library = Arc::clone(state.inner());
+    background(move || library.set_hf_token(token)).await
 }
 
 #[tauri::command]

@@ -172,6 +172,7 @@ export function QuantizeModal({
       await refreshTool();
     } catch (err) {
       setError(String(err));
+      await refreshTool();
     } finally {
       setStarting(false);
     }
@@ -268,7 +269,7 @@ export function QuantizeModal({
         {fetching && <p className="quant-note"><LoaderCircle size={13} className="spin"/> Caching per-layer recipes &amp; imatrix for offline use…</p>}
         {!fetching && recipes?.hasImatrix && <p className="quant-note">Using cached imatrix &amp; per-layer recipes offline.</p>}
         {tool && !tool.installed && <div className="quant-install">
-          <p>{offline ? 'Go online to install the quantizer.' : 'Install llama-quantize from the llama.cpp release to continue.'}</p>
+          <p>{offline ? 'Go online to install the quantizer.' : 'Install the verified llama.cpp quantizer once to use it offline.'}</p>
           <button disabled={busy || offline} onClick={installQuantizer}><Download size={15}/>{installing?'Installing…':'Install quantizer'}</button>
         </div>}
       </>}

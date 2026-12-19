@@ -59,7 +59,22 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         // MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_WRITE_THROUGH (0x8)
-        move_file_ex(src, dst, 0x1 | 0x8)
+        // Retry briefly on transient Windows sharing/access violations from concurrent readers.
+        let mut last_err = None;
+        for attempt in 0..10 {
+            match move_file_ex(src, dst, 0x1 | 0x8) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if matches!(e.raw_os_error(), Some(5) | Some(32))
+                        && attempt < 9 =>
+                {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap())
     }
     #[cfg(not(windows))]
     {
@@ -585,6 +600,10 @@ impl PackStore {
     }
 
     fn load_pack_index(&self) -> io::Result<PackIndex> {
+        self.load_pack_index_checked(false)
+    }
+
+    fn load_pack_index_checked(&self, allow_unindexed_packs: bool) -> io::Result<PackIndex> {
         match read_bounded_file(&self.pack_index_path(), MAX_INDEX_BYTES) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
                 io::Error::new(
@@ -593,7 +612,7 @@ impl PackStore {
                 )
             }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if self.has_packfiles()? {
+                if !allow_unindexed_packs && self.has_packfiles()? {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "pack_index.json is missing while .llmp packfiles exist",
@@ -795,11 +814,19 @@ impl PackStore {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let meta = fs::metadata(&path)?;
+            let meta = match fs::metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
             if meta.len() > MAX_MANIFEST_BYTES as u64 {
                 continue;
             }
-            let data = fs::read(&path)?;
+            let data = match fs::read(&path) {
+                Ok(d) => d,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
             let manifest: ModelManifest = serde_json::from_slice(&data)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             validate_manifest(&manifest)?;
@@ -860,14 +887,7 @@ impl PackStore {
     /// Full storage accounting with ZERO double-counting of shared chunks (works across both packs & loose blobs).
     pub fn summary(&self) -> io::Result<StoreSummary> {
         let manifests = self.list_manifests()?;
-        let pack_index = match self.load_pack_index() {
-            Ok(idx) => idx,
-            Err(_) if manifests.is_empty() && !self.pack_index_path().exists() => PackIndex {
-                version: 1,
-                blobs: HashMap::new(),
-            },
-            Err(e) => return Err(e),
-        };
+        let pack_index = self.load_pack_index_checked(manifests.is_empty())?;
         let mut blob_owners: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut model_blobs: HashMap<String, BTreeSet<String>> = HashMap::new();
 
@@ -2001,7 +2021,7 @@ impl PackStore {
 
         if let Err(err) = pipeline_res {
             pack_writer.abort();
-            let _ = self.gc();
+            let _ = self.gc_unlocked();
             return Err(err);
         }
 
@@ -2051,7 +2071,7 @@ impl PackStore {
             });
         });
         if let Err(err) = verify_res {
-            let _ = self.gc();
+            let _ = self.gc_unlocked();
             return Err(err);
         }
         let verify_ms = verify_start.elapsed().as_millis() as u64;

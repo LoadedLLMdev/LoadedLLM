@@ -12,7 +12,7 @@ Open **Discover** to choose files from a public Hugging Face repository. Downloa
 
 LoadedLLM retrieves the file size and digest from the pinned revision before each transfer. It checks the published SHA-256 for large files and accepts a published Git blob ID for files up to 32 MiB. A transfer can use up to 256 GiB per file and reserves free space on the destination drive. Partial files from version 0.1.0 stay untouched. Resuming one of those transfers starts fresh in a new staging file.
 
-## Give this to your coding agent
+## Agent Prompt
 
 ### Build and open
 
@@ -33,7 +33,7 @@ Open the resulting EXE or .app and tell me where it is.
 
 ### Review security first
 
-This optional review takes more time and counts toward your agent usage limits.
+Optional review for increased safety. Recommended and takes more time/usage.
 
 ```text
 Clone https://github.com/LoadedLLMdev/LoadedLLM into a new folder on my computer.

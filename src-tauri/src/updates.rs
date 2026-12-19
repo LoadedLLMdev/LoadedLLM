@@ -25,6 +25,10 @@ fn ready(lib: &Library, installing: bool) -> Result<(), String> {
     if installing && UPDATING.load(Ordering::Acquire) {
         return Err("An update is already being installed.".into());
     }
+    check_jobs(lib, installing)
+}
+
+fn check_jobs(lib: &Library, installing: bool) -> Result<(), String> {
     let inner = lib.inner.lock().unwrap();
     if inner.catalog.offline {
         return Err("Turn off Work offline to check for updates.".into());
@@ -69,7 +73,14 @@ fn platform_package_name() -> Result<&'static str, String> {
 }
 
 fn package_url(version: &str) -> Result<String, String> {
-    let file = platform_package_name()?;
+    platform_package_name()?;
+    if !regex::Regex::new(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+        .unwrap()
+        .is_match(version)
+    {
+        return Err("Invalid stable version.".into());
+    }
+    let file = format!("LoadedLLM-v{version}-source.zip");
     Ok(format!(
         "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v{version}/{file}"
     ))
@@ -125,9 +136,15 @@ fn manifest(token: Option<&str>) -> Result<serde_json::Value, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    request(&client, &url, token)
+    let response = request(&client, &url, token)
         .send()
-        .and_then(|r| r.error_for_status())
+        .map_err(|_| "Could not reach GitHub.")?;
+    // No source release has been signed yet. Never fall back to binary updates.
+    if token.is_none() && response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(serde_json::Value::Null);
+    }
+    response
+        .error_for_status()
         .map_err(|_| {
             if token.is_some() {
                 "Cannot read the private beta. Check GitHub access and your connection."
@@ -222,8 +239,12 @@ fn check(app: &AppHandle, lib: &Library, token: Option<&str>) -> Result<Option<U
         builder = builder.pubkey(BETA_KEY.ok_or("Missing beta key")?);
     }
     let updater = builder.build().map_err(|e| e.to_string())?;
+    let release = manifest(token)?;
+    if token.is_none() && release.is_null() {
+        return Ok(None);
+    }
     let update = updater
-        .restore_update(manifest(token)?)
+        .restore_update(release)
         .map_err(|_| "No compatible package for this device.")?;
     if let Some(u) = &update {
         let url = u.download_url.as_str();
@@ -343,6 +364,13 @@ pub async fn install_update(
         UPDATING.store(true, Ordering::Release);
         let _updating_guard = UpdatingGuard;
         let _ = progress.send(100);
+        if !beta {
+            update
+                .verify(&data)
+                .map_err(|_| "Source signature or signed version is invalid.")?;
+            crate::source_update::install(&data, &version, &progress, || check_jobs(&lib, true))?;
+            app.restart();
+        }
         // Tauri verifies both the package and its signed version before installation.
         update
             .install(data)
@@ -359,6 +387,14 @@ pub async fn install_update(
 mod tests {
     use super::*;
     use crate::verification::TestDirectory;
+
+    #[test]
+    fn stable_uses_only_versioned_source_assets() {
+        assert!(package_url("../beta").is_err());
+        assert!(package_url("0.2.0-1").is_err());
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(package_url("0.2.0").unwrap(),"https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v0.2.0/LoadedLLM-v0.2.0-source.zip");
+    }
 
     #[test]
     fn private_packages_use_only_the_configured_api() {

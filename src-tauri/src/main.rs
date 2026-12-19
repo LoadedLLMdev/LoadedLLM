@@ -14,6 +14,7 @@ mod quantize;
 mod scanner;
 mod secure_fs;
 mod transfers;
+mod source_update;
 mod updates;
 #[cfg(test)]
 mod verification;

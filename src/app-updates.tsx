@@ -155,8 +155,10 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     !online ? 'Turn off Work offline to check for updates.' :
     phase === 'error' ? error :
     phase === 'checking' ? 'Checking GitHub…' :
-    installing ? progress === 100 ? 'Verifying and installing…' : 'Downloading update… ' + progress + '%' :
-    available ? 'Version ' + available + ' is available. ' + (occupied ? 'Finish active jobs before restarting.' : 'LoadedLLM will restart.') :
+    installing ? progress === 102 ? 'Checking the new build and replacing the app…' :
+    progress === 101 ? 'Building on this computer. Keep LoadedLLM open. This can take several minutes.' :
+    progress === 100 ? 'Verifying and installing…' : 'Downloading update… ' + progress + '%' :
+    available ? 'Version ' + available + ' is available. ' + (beta ? '' : 'Builds locally using Node.js, Rust and native build tools. ') + (occupied ? 'Finish active jobs before restarting.' : 'LoadedLLM will restart.') :
     phase === 'current' ? 'You’re up to date.' : 'Check GitHub for a newer version of the app.';
   return {automatic, beta, supported, connect, online, version, available, phase, installing, progress, show, status, later, install, toggle,
     action: available ? install : () => check(false),
@@ -171,10 +173,10 @@ export function UpdateNotice({updates: u}: {updates: Updates}) {
     <ArrowDownToLine size={21}/>
     <div>
       <strong role="status">{u.installing ? u.status : 'LoadedLLM ' + u.available + ' is available'}</strong>
-      {u.installing ? <progress value={u.progress} max={100}/> : <>
-        <p>Would you like to update now?</p>
+      {u.installing ? <progress value={u.progress >= 100 ? undefined : u.progress} max={100}/> : <>
+        <p>{u.beta ? 'Would you like to update now?' : 'Build the signed source on this computer? Requires Node.js, Rust and native build tools. This can take several minutes.'}</p>
         <div className="update-actions">
-          <button onClick={u.install}>Update &amp; Restart</button>
+          <button onClick={u.install}>{u.beta ? 'Update & Restart' : 'Build & Restart'}</button>
           <button onClick={u.later}>Later</button>
         </div>
       </>}
@@ -208,7 +210,7 @@ export function AppUpdates({updates: u}: {updates: Updates}) {
         <RefreshCw className={u.phase === 'checking' || u.installing ? 'spin' : ''}/>
         <div><strong>LoadedLLM {u.version}</strong><p role="status">{u.status}</p></div>
         <div className="pref-actions"><button className={u.available ? 'pref-add' : ''} disabled={u.disabled} onClick={u.action}>
-          {u.installing ? 'Updating…' : u.available ? 'Update & Restart' : u.phase === 'checking' ? 'Checking…' : 'Check for updates'}
+          {u.installing ? 'Updating…' : u.available ? (u.beta ? 'Update & Restart' : 'Build & Restart') : u.phase === 'checking' ? 'Checking…' : 'Check for updates'}
         </button></div>
       </div>
       <div className="pref-row">

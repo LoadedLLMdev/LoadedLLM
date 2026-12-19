@@ -206,19 +206,10 @@ pub fn install(
     if cfg!(debug_assertions) {
         return Err("Source updates require an installed release build.".into());
     }
-    let exe = env::current_exe().map_err(|_| "Cannot locate the running app.")?;
     #[cfg(target_os = "macos")]
-    let current = exe
-        .ancestors()
-        .nth(3)
-        .filter(|p| {
-            p.extension().is_some_and(|ext| ext == "app")
-                && p.join("Contents/MacOS/loadedllm") == exe
-        })
-        .ok_or("Install LoadedLLM.app in a writable Applications folder first.")?
-        .to_owned();
+    let current = crate::updates::mac::running_bundle()?;
     #[cfg(not(target_os = "macos"))]
-    let current = exe;
+    let current = env::current_exe().map_err(|_| "Cannot locate the running app.")?;
     let parent = current.parent().ok_or("Missing app folder.")?;
     let stage = tempfile::Builder::new()
         .prefix(".loadedllm-")
@@ -250,6 +241,19 @@ pub fn install(
         name.to_string_lossy(),
         env!("CARGO_PKG_VERSION")
     ));
+    #[cfg(target_os = "macos")]
+    {
+        if backup.try_exists().unwrap_or(true) {
+            return Err("Previous backup already exists.".into());
+        }
+        crate::updates::mac::swap_contents(&current, &staged)?;
+        if fs::rename(&staged, &backup).is_err() {
+            stage.keep();
+            return Err("Updated. Previous app kept in staging. Reopen LoadedLLM manually.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
     replace(&current, &staged, &backup)
 }
 #[cfg(test)]

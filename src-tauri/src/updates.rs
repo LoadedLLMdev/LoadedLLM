@@ -12,6 +12,9 @@ use tauri::{ipc::Channel, AppHandle, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 static BETA_CRED_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(target_os = "macos")]
+#[path = "mac_update.rs"]
+pub(crate) mod mac;
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
 pub fn is_updating() -> bool {
@@ -364,20 +367,30 @@ pub async fn install_update(
         UPDATING.store(true, Ordering::Release);
         let _updating_guard = UpdatingGuard;
         let _ = progress.send(100);
+        #[cfg(target_os = "macos")]
+        let bundle = mac::running_bundle()?;
         if !beta {
             update
                 .verify(&data)
                 .map_err(|_| "Source signature or signed version is invalid.")?;
             crate::source_update::install(&data, &version, &progress, || check_jobs(&lib, true))?;
+            #[cfg(not(target_os = "macos"))]
             app.restart();
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                update
+                    .verify(&data)
+                    .map_err(|_| "Invalid beta signature or version.")?;
+                mac::install_beta(&bundle, &data)?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            update
+                .install(data)
+                .map_err(|e| format!("Cannot install update: {e}"))?;
         }
-        // Tauri verifies both the package and its signed version before installation.
-        update
-            .install(data)
-            .map_err(|e| format!("Cannot install update: {e}"))?;
         #[cfg(target_os = "macos")]
-        app.restart();
-        #[cfg(not(target_os = "macos"))]
+        mac::reopen(&app, &bundle)?;
         Ok(())
     })
     .await
@@ -433,5 +446,22 @@ mod tests {
         assert!(ready(&lib, true).is_err());
         lib.workers.lock().unwrap().clear();
         assert!(ready(&lib, true).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preserves_dock_target() {
+        use std::{fs, os::unix::fs::MetadataExt};
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("My LoadedLLM.app");
+        let staged = dir.path().join("next.app");
+        for path in [&current, &staged] {
+            fs::create_dir_all(path.join("Contents")).unwrap();
+        }
+        let inode = current.metadata().unwrap().ino();
+        fs::write(staged.join("Contents/new"), b"new").unwrap();
+        super::mac::swap_contents(&current, &staged).unwrap();
+        assert_eq!(current.metadata().unwrap().ino(), inode);
+        assert!(current.join("Contents/new").exists());
     }
 }

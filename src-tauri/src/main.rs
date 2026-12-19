@@ -178,6 +178,7 @@ fn check_profile(profile: &mut Profile) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 async fn save_profile(
     state: AppLibrary<'_>,
@@ -201,6 +202,7 @@ async fn save_profile(
     .await
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 async fn favorite(state: AppLibrary<'_>, group: String, value: bool) -> Result<(), String> {
     let library = Arc::clone(state.inner());
@@ -216,6 +218,7 @@ async fn favorite(state: AppLibrary<'_>, group: String, value: bool) -> Result<(
     .await
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 async fn collection(state: AppLibrary<'_>, name: String, remove: bool) -> Result<(), String> {
     let library = Arc::clone(state.inner());
@@ -240,11 +243,13 @@ async fn collection(state: AppLibrary<'_>, name: String, remove: bool) -> Result
     .await
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 fn file_info(state: AppLibrary<'_>, path: String) -> Result<Record, String> {
     state.file(&path)
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 fn cached_repo(state: AppLibrary<'_>, repo: String) -> Result<Option<Card>, String> {
     let repo = valid_repo(&repo)?;
@@ -271,7 +276,7 @@ async fn load_repo(state: AppLibrary<'_>, repo: String) -> Result<Card, String> 
                 });
             }
         }
-        let card = hub::lookup(&repo)?;
+        let card = hub::lookup_if(&repo, &|| !library.inner.lock().unwrap().catalog.offline)?;
         library.edit(|cat| {
             cat.cards.insert(repo, card.clone());
             cat.cards.insert(card.id.clone(), card.clone());
@@ -371,6 +376,7 @@ async fn reveal_file(state: AppLibrary<'_>, path: String) -> Result<(), String> 
     .await
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 async fn open_repo(repo: String) -> Result<(), String> {
     background(move || {
@@ -587,7 +593,8 @@ async fn import_archive(
             for name in archive
                 .collections
                 .into_iter()
-                .filter(|name| !name.trim().is_empty() && name.chars().count() <= 60)
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty() && name.chars().count() <= 60)
             {
                 if !cat.collections.contains(&name) {
                     cat.collections.push(name);
@@ -731,6 +738,7 @@ async fn archive_verify(state: AppLibrary<'_>, model_id: String) -> Result<Strin
     background(move || archive::verify_model(&library, &model_id)).await
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 async fn archive_delete_preview(
     state: AppLibrary<'_>,
@@ -794,7 +802,7 @@ async fn archive_delete_originals(
         if records.is_empty() {
             return Err("No original model files remain in your library folders for this archive.".into());
         }
-        let total: u64 = records.iter().map(|r| r.size).sum();
+        let total: u64 = records.iter().map(|(r, _)| r.size).sum();
         let confirmed = app
             .dialog()
             .message(format!(
@@ -995,18 +1003,12 @@ fn main() {
             offline_mode,
             set_auto_lookup,
             set_hf_token,
-            save_profile,
-            favorite,
-            collection,
-            file_info,
-            cached_repo,
             load_repo,
             search_hub,
             start_download,
             transfer_action,
             remove_transfers,
             reveal_file,
-            open_repo,
             delete_model,
             export_archive,
             import_archive,
@@ -1018,7 +1020,6 @@ fn main() {
             archive_clear_job,
             archive_restore,
             archive_verify,
-            archive_delete_preview,
             archive_delete,
             archive_delete_originals,
             archive_export,

@@ -443,7 +443,7 @@ fn parse_gguf_spans(file: &mut File, file_len: u64) -> io::Result<Vec<FileSpan>>
         ggml_type: u32,
         rel_offset: u64,
     }
-    let mut raw_tensors = Vec::with_capacity(tensor_count as usize);
+    let mut raw_tensors = Vec::with_capacity((tensor_count as usize).min(4096));
     for _ in 0..tensor_count {
         let name = r.read_string(16 * 1024)?;
         let n_dims = r.read_u64_n::<4>()?;
@@ -566,7 +566,7 @@ pub fn parse_gguf_header_tensors(bytes: &[u8]) -> io::Result<Vec<(String, u32)>>
         let kind = r.read_u64_n::<4>()? as u32;
         r.skip_gguf_value(kind, false)?;
     }
-    let mut out = Vec::with_capacity(tensor_count as usize);
+    let mut out = Vec::with_capacity((tensor_count as usize).min(4096));
     for _ in 0..tensor_count {
         let name = r.read_string(16 * 1024)?;
         let n_dims = r.read_u64_n::<4>()?;

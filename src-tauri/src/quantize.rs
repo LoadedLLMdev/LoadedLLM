@@ -18,9 +18,10 @@ use reqwest::{blocking::Client, redirect};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    ffi::OsStr,
+    fs,
     io::{self, BufRead, BufReader, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -152,13 +153,13 @@ fn github_client() -> Result<Client, String> {
     Client::builder()
         .https_only(true)
         .no_proxy()
+        .referer(false)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
         .user_agent(concat!("LoadedLLM/", env!("CARGO_PKG_VERSION")))
         .redirect(redirect::Policy::custom(|attempt| {
             let trusted = attempt.url().host_str().is_some_and(|host| {
                 [
-                    "api.github.com",
                     "github.com",
                     "objects.githubusercontent.com",
                     "release-assets.githubusercontent.com",
@@ -169,6 +170,8 @@ fn github_client() -> Result<Client, String> {
             if attempt.previous().len() >= 8
                 || attempt.url().scheme() != "https"
                 || !trusted
+                || !attempt.url().username().is_empty()
+                || attempt.url().password().is_some()
                 || attempt.url().port().is_some_and(|p| p != 443)
             {
                 attempt.error("Blocked redirect outside GitHub release hosts")
@@ -197,17 +200,23 @@ pub fn fetch_recipes(
     repo: &str,
     recipe_key: &str,
 ) -> Result<QuantRecipesResponse, String> {
-    if library.inner.lock().unwrap().catalog.offline {
-        return Err("Offline mode is on. Switch it off in Settings to fetch Unsloth recipes.".into());
-    }
+    let check_online = || -> Result<(), String> {
+        if library.inner.lock().unwrap().catalog.offline {
+            Err("Offline mode is on. Switch it off in Settings to fetch Unsloth recipes.".into())
+        } else {
+            Ok(())
+        }
+    };
+    check_online()?;
     let repo = valid_repo(repo)?;
-    let (revision, files) = hub::list_repo_files(&repo)?;
-    let client = hub::client()?;
     let store_root = library.archive_store_dir();
     let dest_dir = recipes_dir(&store_root, recipe_key).map_err(|e| e.to_string())?;
-    fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+    let (revision, files) = hub::list_repo_files(&repo)?;
+    check_online()?;
+    let client = hub::client()?;
+    let dest_secure = secure_fs::Directory::create_tree(&dest_dir).map_err(|e| e.to_string())?;
 
-    // 1. Download imatrix_unsloth.gguf / imatrix.gguf once (if present and not yet cached)
+    // 1. Download imatrix_unsloth.gguf / imatrix.gguf once (with pinned digest & secure staging)
     let imatrix_dest = dest_dir.join("imatrix.gguf");
     let mut cached_imatrix: Option<String> = imatrix_dest
         .is_file()
@@ -228,21 +237,74 @@ pub fn fetch_recipes(
             });
 
         if let Some(im) = imatrix_remote {
-            if im.size.unwrap_or(0) <= MAX_IMATRIX_BYTES {
+            let expected_size = im.size.filter(|&sz| sz > 0 && sz <= MAX_IMATRIX_BYTES);
+            let expected_sha256 = im.hash.as_deref();
+            if let (Some(expected_size), Some(expected_sha256)) = (expected_size, expected_sha256) {
+                check_online()?;
                 let url = hub::download_url(&repo, &revision, &im.name)?;
-                let resp = hub::get(&client, url, Some(Duration::from_secs(120)), None)?;
-                if resp.status().is_success() {
-                    let tmp = dest_dir.join("imatrix.gguf.tmp");
-                    let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
-                    let mut reader = resp.take(MAX_IMATRIX_BYTES + 1);
-                    let written = io::copy(&mut reader, &mut out).map_err(|e| e.to_string())?;
-                    out.sync_all().map_err(|e| e.to_string())?;
-                    drop(out);
-                    if written > 0 && written <= MAX_IMATRIX_BYTES {
-                        let _ = fs::rename(&tmp, &imatrix_dest);
-                        cached_imatrix = Some("imatrix.gguf".to_owned());
-                    } else {
-                        let _ = fs::remove_file(&tmp);
+                let mut resp = hub::get(&client, url, Some(Duration::from_secs(120)), None)?;
+                let identity_ok = resp
+                    .headers()
+                    .get("content-encoding")
+                    .is_none_or(|v| v.as_bytes() == b"identity");
+                if resp.status().is_success() && identity_ok {
+                    let mut nonce = [0u8; 12];
+                    if getrandom::fill(&mut nonce).is_ok() {
+                        let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+                        let stage_name = format!(".imatrix-{nonce_hex}.tmp");
+                        if let Ok(mut out) =
+                            dest_secure.file(OsStr::new(&stage_name), FileAccess::CreateStage)
+                        {
+                            use sha2::{Digest, Sha256};
+                            use std::io::Write;
+                            let mut hasher = Sha256::new();
+                            let mut buf = [0u8; 64 * 1024];
+                            let mut written = 0u64;
+                            let mut ok = true;
+                            loop {
+                                if check_online().is_err() {
+                                    ok = false;
+                                    break;
+                                }
+                                match resp.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        written = written.saturating_add(n as u64);
+                                        if written > expected_size {
+                                            ok = false;
+                                            break;
+                                        }
+                                        if out.write_all(&buf[..n]).is_err() {
+                                            ok = false;
+                                            break;
+                                        }
+                                        hasher.update(&buf[..n]);
+                                    }
+                                    Err(_) => {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            let digest_ok = ok
+                                && written == expected_size
+                                && out.sync_all().is_ok()
+                                && format!("{:x}", hasher.finalize())
+                                    .eq_ignore_ascii_case(expected_sha256);
+                            if digest_ok
+                                && dest_secure
+                                    .publish_file(
+                                        &out,
+                                        OsStr::new(&stage_name),
+                                        OsStr::new("imatrix.gguf"),
+                                    )
+                                    .is_ok()
+                            {
+                                cached_imatrix = Some("imatrix.gguf".to_owned());
+                            } else {
+                                let _ = dest_secure.delete_file(&out, OsStr::new(&stage_name));
+                            }
+                        }
                     }
                 }
             }
@@ -301,11 +363,13 @@ pub fn fetch_recipes(
     ordered.truncate(14);
 
     for (quant_name, mut shard_files) in ordered {
+        check_online()?;
         shard_files.sort();
         // Fetch ONLY the header of each shard (4 MiB initial range, retry 12 MiB if tokenizer array is huge)
         let mut header_bufs: Vec<Vec<u8>> = Vec::with_capacity(shard_files.len());
         let mut ok = true;
         for sf in &shard_files {
+            check_online()?;
             let mut fetched = hub::fetch_range_bytes(&client, &repo, &revision, sf, 4 * 1024 * 1024);
             if let Ok(ref b) = fetched {
                 if llma::parsers::parse_gguf_header_tensors(b).is_err() {
@@ -400,7 +464,7 @@ pub fn prefetch_recipes_bg(library: Arc<Library>, repo: String) {
         return;
     }
     thread::spawn(move || {
-        let _ = fetch_recipes(&library, &repo, &repo);
+        let _ = fetch_recipes(&library, &repo, &key);
     });
 }
 
@@ -448,16 +512,47 @@ fn clean_filename_stem(title: &str) -> String {
         s = s.replace("--", "-");
     }
     let trimmed = s.trim_matches(['-', '_', '.']);
-    if trimmed.is_empty() {
-        "model".into()
+    let base = if trimmed.is_empty() {
+        "model".to_owned()
     } else {
-        trimmed.to_owned()
+        trimmed.chars().take(96).collect::<String>()
+    };
+    if secure_fs::validate_segment(OsStr::new(&base)).is_ok() {
+        base
+    } else {
+        format!("m-{base}")
     }
+}
+
+fn verify_library_dest_dir(library: &Library, target: &Path) -> Result<PathBuf, String> {
+    let roots = library.inner.lock().unwrap().catalog.roots.clone();
+    let matched = roots.iter().any(|root| {
+        if root.issue.is_some() {
+            return false;
+        }
+        let base = PathBuf::from(display_path(&root.path));
+        target.strip_prefix(&base).is_ok_and(|rel| {
+            rel.components().all(|c| matches!(c, Component::Normal(_)))
+        }) && secure_fs::Directory::open(&base)
+            .and_then(|d| d.id())
+            .is_ok_and(|id| Some(id) == root.identity)
+    });
+    if !matched {
+        return Err(
+            "Output folder must be inside an active library folder. Re-add the folder if it changed."
+                .into(),
+        );
+    }
+    secure_fs::Directory::create_tree(target).map_err(|e| e.to_string())?;
+    Ok(target.to_path_buf())
 }
 
 /// Start an offline quantization job in the background (works from either an active BF16 GGUF on disk
 /// OR directly from an archived BF16 GGUF in the `llma` Pack Store with automatic temp cleanup).
 pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<(), String> {
+    if crate::updates::is_updating() {
+        return Err("An update is being installed. Wait for the restart.".into());
+    }
     let package = quant_package::native()?;
     let tools = package.prepare(library).inspect_err(|_| {
         library.quant.lock().unwrap().reinstall = true;
@@ -476,12 +571,23 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
                 .find(|r| r.name.eq_ignore_ascii_case(&req.recipe_name))
         })
         .ok_or_else(|| format!("Unknown quantization recipe '{}'.", req.recipe_name))?;
+    recipe
+        .validate()
+        .map_err(|e| format!("Invalid quantization recipe: {e}"))?;
 
-    // Check if an imatrix.gguf is cached for this model (works even for built-in presets!)
-    let imatrix_path = recipes_dir(&store_dir, &req.recipe_key)
-        .ok()
-        .map(|d| d.join(recipe.imatrix_file.as_deref().unwrap_or("imatrix.gguf")))
-        .filter(|p| p.is_file());
+    // Check if an imatrix.gguf is cached for this model (verified non-symlink, single-link)
+    let imatrix_name = recipe.imatrix_file.as_deref().unwrap_or("imatrix.gguf");
+    let imatrix_path = if secure_fs::validate_segment(OsStr::new(imatrix_name)).is_ok() {
+        recipes_dir(&store_dir, &req.recipe_key)
+            .ok()
+            .and_then(|d| {
+                let dir = secure_fs::Directory::open(&d).ok()?;
+                let _file = dir.file(OsStr::new(imatrix_name), FileAccess::Read).ok()?;
+                Some(d.join(imatrix_name))
+            })
+    } else {
+        None
+    };
 
     // Validate active GGUF files if provided
     let mut active_paths: Vec<PathBuf> = Vec::new();
@@ -501,12 +607,15 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
         );
     }
 
-    // Determine destination folder
+    // Determine destination folder (strictly contained inside a verified library root)
     let dest_dir = if let Some(custom) = req.output_dir.as_deref().filter(|s| !s.trim().is_empty())
     {
-        PathBuf::from(display_path(custom))
+        verify_library_dest_dir(library, Path::new(&display_path(custom)))?
     } else if let Some(ref g) = active_gguf {
-        g.parent().unwrap_or(Path::new(".")).to_path_buf()
+        let parent = g
+            .parent()
+            .ok_or("Could not determine the model's parent folder.")?;
+        verify_library_dest_dir(library, parent)?
     } else {
         // Temporary recovery and final output share a library volume.
         let roots = library.inner.lock().unwrap().catalog.roots.clone();
@@ -635,19 +744,21 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
         let stem = clean_filename_stem(&req.title);
         let recipe_clean = clean_filename_stem(&recipe.name);
         let quant_dir = dest_dir.join(&recipe_clean);
-        if let Err(e) = fs::create_dir_all(&quant_dir) {
-            fail(format!("Failed to create output folder: {e}"), false);
+        let quant_secure = match secure_fs::Directory::create_tree(&quant_dir) {
+            Ok(d) => d,
+            Err(e) => {
+                fail(format!("Failed to create output folder: {e}"), false);
+                return;
+            }
+        };
+        let mut nonce = [0u8; 16];
+        if let Err(e) = getrandom::fill(&mut nonce) {
+            fail(format!("Failed to generate staging filename: {e}"), false);
             return;
         }
-        let mut final_out = quant_dir.join(format!("{stem}-{recipe_clean}.gguf"));
-        if final_out.exists() {
-            let mut n = 2u32;
-            while final_out.exists() {
-                final_out = quant_dir.join(format!("{stem}-{recipe_clean}-{n}.gguf"));
-                n += 1;
-            }
-        }
-        let staged_out = final_out.with_extension("gguf.llma-quant.tmp");
+        let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let staged_name = format!(".{stem}-{nonce_hex}.llma-quant.tmp");
+        let staged_out = quant_dir.join(&staged_name);
 
         {
             let mut st = lib.quant.lock().unwrap();
@@ -667,6 +778,16 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
         let allow_requant = !is_high_precision_gguf_name(input_name);
         // Keep the private verified tool directory alive until the child exits.
         let mut cmd = Command::new(&quantizer_exe);
+        cmd.env_clear();
+        #[cfg(windows)]
+        let keep_vars: &[&str] = &["SYSTEMROOT", "WINDIR", "TEMP", "TMP"];
+        #[cfg(not(windows))]
+        let keep_vars: &[&str] = &["HOME", "TMPDIR"];
+        for var in keep_vars {
+            if let Some(val) = std::env::var_os(var) {
+                cmd.env(var, val);
+            }
+        }
         cmd.current_dir(tools.path());
         #[cfg(windows)]
         {
@@ -785,24 +906,57 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
 
         match status {
             Ok(st) if st.success() => {
-                // Verify GGUF magic before atomic publish
-                let valid = File::open(&staged_out)
-                    .and_then(|mut f| {
-                        let mut magic = [0u8; 4];
-                        f.read_exact(&mut magic)?;
-                        Ok(&magic == b"GGUF")
-                    })
+                // Open staged file through secure_fs (rejects symlinks/hardlinks) and verify GGUF magic
+                let mut staged_file =
+                    match quant_secure.file(OsStr::new(&staged_name), FileAccess::ResumeStage) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            let _ = fs::remove_file(&staged_out);
+                            fail(format!("Failed to verify quantized GGUF: {e}"), false);
+                            return;
+                        }
+                    };
+                let mut magic = [0u8; 4];
+                let valid = staged_file
+                    .read_exact(&mut magic)
+                    .map(|_| &magic == b"GGUF")
                     .unwrap_or(false);
                 if !valid {
-                    let _ = fs::remove_file(&staged_out);
+                    let _ = quant_secure.delete_file(&staged_file, OsStr::new(&staged_name));
                     fail("llama-quantize finished without producing a valid GGUF file.".into(), false);
                     return;
                 }
-                if let Err(e) = fs::rename(&staged_out, &final_out) {
-                    let _ = fs::remove_file(&staged_out);
-                    fail(format!("Failed to finalize quantized GGUF: {e}"), false);
-                    return;
+                let mut published_name: Option<String> = None;
+                for n in 1u32..=9999 {
+                    let candidate = if n == 1 {
+                        format!("{stem}-{recipe_clean}.gguf")
+                    } else {
+                        format!("{stem}-{recipe_clean}-{n}.gguf")
+                    };
+                    match quant_secure.publish_file(
+                        &staged_file,
+                        OsStr::new(&staged_name),
+                        OsStr::new(&candidate),
+                    ) {
+                        Ok(()) => {
+                            published_name = Some(candidate);
+                            break;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => {
+                            let _ = quant_secure.delete_file(&staged_file, OsStr::new(&staged_name));
+                            fail(format!("Failed to finalize quantized GGUF: {e}"), false);
+                            return;
+                        }
+                    }
                 }
+                drop(staged_file);
+                let Some(final_name) = published_name else {
+                    let _ = fs::remove_file(&staged_out);
+                    fail("Could not choose a unique filename for the quantized GGUF.".into(), false);
+                    return;
+                };
+                let final_out = quant_dir.join(&final_name);
                 // Canonicalize to the `\\?\...` path format used by `scanner.rs`, link the source
                 // Hugging Face repo (for logo/params/capabilities), and tag publisher as "Personal".
                 let canonical_out = fs::canonicalize(&final_out).unwrap_or_else(|_| final_out.clone());
@@ -811,7 +965,7 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
                         .source_repo
                         .as_deref()
                         .or(req.source_repo.as_deref())
-                        .map(str::to_owned);
+                        .and_then(|r| valid_repo(r).ok());
                     let _ = lib.edit(|cat| {
                         if let Some(repo_id) = repo_link.clone() {
                             cat.automatic.entry(group.clone()).or_insert(repo_id);

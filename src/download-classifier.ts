@@ -34,15 +34,28 @@ function basename(name: string) {
   return name.split(/[\\/]/).at(-1) || name;
 }
 
-function isMetadataFile(name: string) {
+const MAX_AUTO_METADATA_JSON_BYTES = 64 * 1024 * 1024;
+const MAX_AUTO_IMATRIX_BYTES = 256 * 1024 * 1024;
+
+function isMetadataFile(file: RemoteFile) {
+  const name = file.name;
   const low = basename(name).toLowerCase();
-  return low === 'config.json'
+  const isRoot = !name.includes('/') && !name.includes('\\');
+  const isSmallJson = file.size == null || file.size <= MAX_AUTO_METADATA_JSON_BYTES;
+  if (isRoot && isSmallJson && (
+    low === 'config.json'
     || low === 'generation_config.json'
     || low === 'tokenizer.json'
     || low === 'tokenizer_config.json'
     || low === 'special_tokens_map.json'
     || low.endsWith('.index.json')
-    || low.includes('imatrix');
+  )) {
+    return true;
+  }
+  const isImatrix = (low === 'imatrix.gguf' || low === 'imatrix_unsloth.gguf' || (isRoot && low.includes('imatrix') && (low.endsWith('.gguf') || low.endsWith('.dat'))))
+    && file.size != null
+    && file.size <= MAX_AUTO_IMATRIX_BYTES;
+  return isImatrix;
 }
 
 function isReadme(name: string) {
@@ -132,8 +145,8 @@ export function quickVersions(options: DownloadOption[], selected: string) {
 }
 
 export function classifyRepoFiles(files: RemoteFile[]): ClassifiedRepo {
-  const autoMetadata = files.filter(f => isMetadataFile(f.name) && !isReadme(f.name));
-  const ggufs = files.filter(f => f.name.toLowerCase().endsWith('.gguf') && !isMetadataFile(f.name));
+  const autoMetadata = files.filter(f => isMetadataFile(f) && !isReadme(f.name));
+  const ggufs = files.filter(f => f.name.toLowerCase().endsWith('.gguf') && !isMetadataFile(f));
   const safetensors = files.filter(f => f.name.toLowerCase().endsWith('.safetensors'));
 
   // 1. GGUF Repository (Unsloth, bartowski, llama.cpp, etc.)

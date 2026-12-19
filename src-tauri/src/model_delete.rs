@@ -145,7 +145,10 @@ pub fn remove(cat: &mut Catalog, group: &str, files: &[Record]) -> Result<Option
         handles.push(pair);
     }
     for (index, (record, (directory, file))) in files.iter().zip(handles).enumerate() {
-        if let Err(e) = directory.delete_file(&file, std::ffi::OsStr::new(&record.filename)) {
+        let verified_name = Path::new(&record.path)
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new(&record.filename));
+        if let Err(e) = directory.delete_file(&file, verified_name) {
             // Commit the successful prefix even on a partial filesystem failure.
             return Ok(Some(format!(
                 "Deleted {index} of {} files. Could not delete {}: {e}",

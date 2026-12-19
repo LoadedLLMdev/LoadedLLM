@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Box, ChevronDown, FileBox, Layers3, LoaderCircle, Trash2 } from 'lucide-react';
 import { Modal } from './panels';
@@ -34,8 +34,10 @@ export function ModelFiles({ model, models, revision, onClose, onRefresh, report
   const count = files.length + (files.length === 1 ? ' file' : ' files');
   const scope = variants > 1 ? 'All '+variants+' variants.' : 'Local files only.';
   const publisher = model.creator || model.facts.organization;
+  const removeLock = useRef(false);
   async function remove() {
-    if (busy || !files.length) return;
+    if (removeLock.current || busy || !files.length) return;
+    removeLock.current = true;
     setBusy(true);
     setError('');
     try {
@@ -51,6 +53,7 @@ export function ModelFiles({ model, models, revision, onClose, onRefresh, report
       report(String(err),true);
     } finally {
       await onRefresh();
+      removeLock.current = false;
       setBusy(false);
     }
   }

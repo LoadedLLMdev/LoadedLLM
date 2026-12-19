@@ -280,7 +280,7 @@ fn rans_decompress(payload: &[u8], expected_len: usize) -> io::Result<Vec<u8>> {
         let sym = payload[pos] as usize;
         let freq = u16::from_le_bytes([payload[pos + 1], payload[pos + 2]]);
         pos += 3;
-        if freq == 0 || seen[sym] {
+        if freq == 0 || freq >= RANS_PROB_SCALE as u16 || seen[sym] {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid rANS frequency table",
@@ -578,7 +578,7 @@ fn decode_planes(payload: &[u8], expected_sizes: &[usize]) -> io::Result<Vec<Vec
             payload[pos + 4],
         ]) as usize;
         pos += 5;
-        if pos + comp_len > payload.len() {
+        if comp_len > payload.len().saturating_sub(pos) {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "Truncated plane bytes",
@@ -750,6 +750,12 @@ unsafe fn split_u16_rot1_avx2(input: &[u8], exp_out: &mut [u8], sm_out: &mut [u8
     use std::arch::x86_64::*;
 
     let n_elems = exp_out.len();
+    assert_eq!(n_elems, sm_out.len(), "exp_out and sm_out lengths must match");
+    assert_eq!(
+        input.len(),
+        n_elems.checked_mul(2).expect("input length overflow"),
+        "input length must be twice exp_out length"
+    );
     let chunks = n_elems / 16; // 16 u16 = 32 bytes per AVX2 iteration
     // De-interleave mask inside each 128-bit lane:
     // bytes 0,2,4,6,8,10,12,14 -> low 8 bytes (sm)
@@ -791,6 +797,12 @@ unsafe fn merge_u16_rot1_avx2(exp_in: &[u8], sm_in: &[u8], output: &mut [u8]) {
     use std::arch::x86_64::*;
 
     let n_elems = exp_in.len();
+    assert_eq!(n_elems, sm_in.len(), "exp_in and sm_in lengths must match");
+    assert_eq!(
+        output.len(),
+        n_elems.checked_mul(2).expect("output length overflow"),
+        "output length must be twice exp_in length"
+    );
     let chunks = n_elems / 16;
 
     let exp_ptr = exp_in.as_ptr();
@@ -817,6 +829,12 @@ unsafe fn merge_u16_rot1_avx2(exp_in: &[u8], sm_in: &[u8], output: &mut [u8]) {
 }
 
 pub fn split_u16_rot1(input: &[u8], exp_out: &mut [u8], sm_out: &mut [u8]) {
+    assert_eq!(exp_out.len(), sm_out.len(), "exp_out and sm_out lengths must match");
+    assert_eq!(
+        input.len(),
+        exp_out.len().checked_mul(2).expect("input length overflow"),
+        "input length must be twice exp_out length"
+    );
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if is_x86_feature_detected!("avx2") {
@@ -830,6 +848,12 @@ pub fn split_u16_rot1(input: &[u8], exp_out: &mut [u8], sm_out: &mut [u8]) {
 }
 
 pub fn merge_u16_rot1(exp_in: &[u8], sm_in: &[u8], output: &mut [u8]) {
+    assert_eq!(exp_in.len(), sm_in.len(), "exp_in and sm_in lengths must match");
+    assert_eq!(
+        output.len(),
+        exp_in.len().checked_mul(2).expect("output length overflow"),
+        "output length must be twice exp_in length"
+    );
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if is_x86_feature_detected!("avx2") {

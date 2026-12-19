@@ -76,8 +76,8 @@ fn select_archive_store(cat: &mut Catalog, data_dir: &Path) {
     let legacy = data_dir.join("archive-store");
     // Never strand a populated legacy store or mistake a read error for an empty store.
     let legacy_data = ["manifests", "packs", "recipes", ".staging"].iter().any(|sub| {
-        match std::fs::read_dir(legacy.join(sub)) {
-            Ok(mut entries) => entries.next().is_some(),
+        match Directory::open(&legacy.join(sub)).and_then(|d| d.entries(1)) {
+            Ok(entries) => !entries.is_empty(),
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         }
     });
@@ -93,6 +93,7 @@ fn select_archive_store(cat: &mut Catalog, data_dir: &Path) {
 impl Library {
     pub fn open(dir: PathBuf) -> Result<Arc<Self>, String> {
         let directory = Directory::create_tree(&dir).map_err(|error| error.to_string())?;
+        let _ = directory.restrict_private();
         let lock = directory
             .file(OsStr::new("library.lock"), FileAccess::Lock)
             .map_err(|error| format!("Could not safely lock the library: {error}"))?;
@@ -271,6 +272,13 @@ impl Library {
         }
         let library = Arc::clone(self);
         thread::spawn(move || {
+            struct ScanGuard<'a>(&'a Library);
+            impl Drop for ScanGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.activity(false);
+                }
+            }
+            let _guard = ScanGuard(&library);
             library.pending.store(false, Ordering::Release);
             if manual {
                 library.activity(true);
@@ -279,7 +287,7 @@ impl Library {
                 Ok(()) => library.set_error(None),
                 Err(error) => library.set_error(Some(error)),
             }
-            library.activity(false);
+            drop(_guard);
             if library.pending.swap(false, Ordering::AcqRel) {
                 library.request_scan(true);
             }
@@ -401,8 +409,14 @@ impl Library {
         }
         let library = Arc::clone(self);
         thread::spawn(move || {
+            struct MatchGuard<'a>(&'a AtomicBool);
+            impl Drop for MatchGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = MatchGuard(&library.matching);
             library.match_candidates();
-            library.matching.store(false, Ordering::Release);
         });
     }
 

@@ -121,7 +121,10 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
   }
 
   async function connect(token: string) {
-    if (running.current) return;
+    // Wait briefly if a background check is in flight so "Leave beta" / "Join beta" never silently drops
+    while (running.current) {
+      await new Promise(resolve => window.setTimeout(resolve, 100));
+    }
     running.current = true;
     setPhase('checking');
     setPrompt(false);

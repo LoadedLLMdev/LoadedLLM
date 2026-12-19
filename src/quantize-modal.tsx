@@ -134,11 +134,21 @@ export function QuantizeModal({
 
   useEffect(() => {
     if (tool?.job?.state !== 'running') return;
-    const timer = window.setInterval(() => { void refreshTool(); }, 500);
-    return () => window.clearInterval(timer);
+    let stopped = false;
+    let timer = 0;
+    async function tick() {
+      await refreshTool();
+      if (!stopped) timer = window.setTimeout(tick, 500);
+    }
+    timer = window.setTimeout(tick, 500);
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [tool?.job?.state, refreshTool]);
 
+  const actionLock = useRef(false);
+
   async function installQuantizer() {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setError('');
     setInstalling(true);
     try {
@@ -148,12 +158,14 @@ export function QuantizeModal({
     } catch (err) {
       setError(String(err));
     } finally {
+      actionLock.current = false;
       setInstalling(false);
     }
   }
 
   async function startQuantize() {
-    if (!recipes) return;
+    if (actionLock.current || !recipes) return;
+    actionLock.current = true;
     setError('');
     setStarting(true);
     try {
@@ -174,6 +186,7 @@ export function QuantizeModal({
       setError(String(err));
       await refreshTool();
     } finally {
+      actionLock.current = false;
       setStarting(false);
     }
   }
@@ -212,10 +225,13 @@ export function QuantizeModal({
     setSelectedRecipe(presets[(index + direction + presets.length) % presets.length].name);
   }
   async function jobAction() {
+    if (actionLock.current) return;
+    actionLock.current = true;
     try {
       await invoke(running ? 'quant_cancel' : 'quant_clear_job');
       await refreshTool();
     } catch (err) { setError(String(err)); }
+    finally { actionLock.current = false; }
   }
   return <Modal title="Quantize model" onClose={onClose} className="quant-dialog" keepTitleBar>
     <div className="quant-content">

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { AppUpdates, type useAppUpdates } from './app-updates';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, FileJson, Folder, FolderPlus, KeyRound, RefreshCw, Search, WifiOff } from 'lucide-react';
 import { bytes, localPath, type Catalog } from './types';
 import './settings.css';
@@ -18,6 +18,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
   const [pending, setPending] = useState('');
   const [removing, setRemoving] = useState<string>();
   const [hfToken, setHfToken] = useState('');
+  useEffect(() => () => { setHfToken(''); }, []);
   const usage = useMemo(() => {
     const totals = new Map<string, {count:number; size:number}>();
     for (const file of catalog.files) {
@@ -31,6 +32,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
 
   async function run(name: string, args: Record<string, unknown> = {}) {
     if (pending) return;
+    if (name === 'set_hf_token') setHfToken('');
     setPending(name);
     try {
       if (name === 'choose_folders') return await chooseFolders();
@@ -43,7 +45,6 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
       if (name === 'export_archive' && result) report('Library metadata exported.');
       if (name === 'import_archive' && typeof result === 'number') report('Imported metadata for ' + result + (result === 1 ? ' profile.' : ' profiles.'));
       if (name === 'set_hf_token') {
-        setHfToken('');
         report(result ? 'Hugging Face token saved.' : 'Hugging Face token cleared.');
       }
     } catch (error) { report(String(error), true); }
@@ -113,8 +114,8 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
             <input autoComplete="off" spellCheck={false} type="password" className="pref-input" aria-label="Hugging Face access token" aria-describedby="hf-token-help"
               placeholder={catalog.hfTokenConfigured ? 'Paste new token to replace…' : 'hf_…'}
               value={hfToken} disabled={!!pending} onChange={e => setHfToken(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && hfToken.trim()) void run('set_hf_token', {token: hfToken}); }}/>
-            <button disabled={!!pending || !hfToken.trim()} onClick={() => run('set_hf_token', {token: hfToken})}>Save</button>
+              onKeyDown={e => { if (e.key === 'Enter' && hfToken.trim()) void run('set_hf_token', {token: hfToken.trim()}); }}/>
+            <button disabled={!!pending || !hfToken.trim()} onClick={() => run('set_hf_token', {token: hfToken.trim()})}>Save</button>
             {(catalog.hfTokenConfigured || catalog.hfTokenIssue) && <button className="pref-remove" disabled={!!pending} onClick={() => run('set_hf_token', {token: ''})}>Clear</button>}
           </div>
         </div>

@@ -4,12 +4,19 @@ use crate::{
     secure_fs::{Directory, FileAccess},
 };
 use rusqlite::{config::DbConfig, limits::Limit, Connection, OpenFlags, OptionalExtension};
-use std::{ffi::OsStr, io, sync::Arc};
+use std::{
+    ffi::OsStr,
+    io,
+    sync::{Arc, Mutex},
+};
 
-pub struct Database(Arc<Directory>);
+pub struct Database {
+    _directory: Arc<Directory>,
+    conn: Mutex<Connection>,
+}
 
 impl Database {
-    fn connect(&self) -> Result<Connection, String> {
+    fn connect(directory: &Directory) -> Result<Connection, String> {
         // Reject linked catalog and journal entries before handing the private profile path to SQLite.
         for name in [
             "library.sqlite3",
@@ -17,7 +24,7 @@ impl Database {
             "library.sqlite3-shm",
             "library.sqlite3-journal",
         ] {
-            match self.0.file(OsStr::new(name), FileAccess::Read) {
+            match directory.file(OsStr::new(name), FileAccess::Read) {
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
@@ -28,13 +35,18 @@ impl Database {
             }
         }
         let db = Connection::open_with_flags(
-            self.0.system_path().join("library.sqlite3"),
+            directory.system_path().join("library.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        if let Ok(file) = directory.file(OsStr::new("library.sqlite3"), FileAccess::Read) {
+            use std::os::unix::io::AsRawFd;
+            let _ = unsafe { libc::fchmod(file.as_raw_fd(), 0o600) };
+        }
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
             .and_then(|_| db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true))
             .map_err(|error| error.to_string())?;
@@ -47,8 +59,7 @@ impl Database {
     }
 
     pub fn open(directory: Arc<Directory>) -> Result<(Self, Catalog), String> {
-        let db = Self(directory);
-        let connection = db.connect()?;
+        let connection = Self::connect(&directory)?;
         connection
             .execute_batch(
                 "PRAGMA journal_mode = DELETE; CREATE TABLE IF NOT EXISTS library
@@ -85,13 +96,23 @@ impl Database {
             .optional()
             .map_err(|error| format!("The library database could not be read: {error}"))?
             .unwrap_or_default();
-        Ok((db, catalog))
+        Ok((
+            Self {
+                _directory: directory,
+                conn: Mutex::new(connection),
+            },
+            catalog,
+        ))
     }
 
     pub fn save(&self, catalog: &Catalog) -> Result<(), String> {
         let data = metadata::encode(catalog, metadata::CATALOG_LIMIT - 4096)
             .map_err(|error| error.to_string())?;
-        self.connect()?
+        let connection = self
+            .conn
+            .lock()
+            .map_err(|_| "Library database lock poisoned.".to_owned())?;
+        connection
             .execute(
                 "INSERT OR REPLACE INTO main.library (id, snapshot) VALUES (1, ?1)",
                 [&data],

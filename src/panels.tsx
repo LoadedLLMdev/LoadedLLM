@@ -50,15 +50,19 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const loadSeq = useRef(0);
+  const queueLock = useRef(false);
 
   const classified = data?.related ? classifyRepoFiles(data.related) : undefined;
   const useSimple = !advanced && !!classified && classified.options.length > 0;
 
   async function loadRepo(targetRepo: string) {
     if (!targetRepo.trim()) return;
+    const seq = ++loadSeq.current;
     setError(''); setBusy(true);
     try {
       const loaded = await invoke<Repo>('load_repo', { repo: targetRepo });
+      if (seq !== loadSeq.current) return;
       const info = classifyRepoFiles(loaded.related || []);
       setData(loaded); setRepo(loaded.id);
       setChosen([]);
@@ -70,8 +74,8 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
       for (const c of info.companions) defaults[c.id] = c.defaultChecked;
       setCompanionState(defaults);
     }
-    catch (error) { setError(String(error)); }
-    finally { setBusy(false); }
+    catch (error) { if (seq === loadSeq.current) setError(String(error)); }
+    finally { if (seq === loadSeq.current) setBusy(false); }
   }
 
   async function load(event: FormEvent) {
@@ -106,11 +110,16 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
   })();
 
   async function queue() {
-    if (!data || !effectiveSelection.length) return;
+    if (queueLock.current || !data || !effectiveSelection.length || catalog.offline) return;
+    if (effectiveSelection.length > 100) {
+      setError('Select at most 100 files per download batch.');
+      return;
+    }
+    queueLock.current = true;
     setBusy(true); setError('');
     try { onStarted(await invoke<number>('start_download', { repo: data.id, selection: effectiveSelection, root })); }
     catch (error) { setError(String(error)); }
-    finally { setBusy(false); }
+    finally { queueLock.current = false; setBusy(false); }
   }
 
   const files = data?.related?.filter(file => file.name.toLowerCase().includes(query.toLowerCase())) || [];
@@ -169,7 +178,7 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
             <span>{c.id === 'mmproj' ? 'Image / audio support' : 'Speculative decoding'}<small>{c.id === 'mmproj' ? 'Include the projector for multimodal inputs' : 'Optional speed boost for compatible apps'}</small></span>
             <b>{c.file.size == null ? 'Unknown' : '+' + bytes(c.file.size)}</b>
           </label>)}
-          {classified.autoMetadata.length > 0 && <p className="dl-note">{classified.autoMetadata.length} supporting {classified.autoMetadata.length === 1 ? 'file' : 'files'} included automatically</p>}
+          {classified.autoMetadata.length > 0 && <p className="dl-note" title={classified.autoMetadata.map(m => m.name).join(', ')}>{classified.autoMetadata.length} supporting {classified.autoMetadata.length === 1 ? 'file' : 'files'} included automatically ({classified.autoMetadata.map(m => m.name).slice(0, 3).join(', ')}{classified.autoMetadata.length > 3 ? '…' : ''})</p>}
         </> : <>
           <input className="dl-filter" type="search" aria-label="Filter repository files" placeholder="Filter files…" value={query} onChange={event => setQuery(event.target.value)}/>
           <div className="dl-list">
@@ -205,19 +214,24 @@ function timeLeft(seconds: number) {
   return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm';
 }
 
-export function TransferList({ items, report, refresh, onNew }: { onNew: () => void; items: Transfer[]; report: (message: string, error?: boolean) => void; refresh: () => void }) {
+export function TransferList({ items, report, refresh, onNew }: { onNew: () => void; items: Transfer[]; report: (message: string, error?: boolean) => void; refresh: () => void | Promise<void> }) {
   const [expanded, setExpanded] = useState<string>();
-  const [confirm, setConfirm] = useState<Transfer[]>();
+  const [confirmIds, setConfirmIds] = useState<string[]>();
   const [busy, setBusy] = useState(false);
+  const actLock = useRef(false);
+  const confirm = confirmIds ? items.filter(j => confirmIds.includes(j.id) && j.state !== 'complete') : undefined;
   async function act(command: 'transfer_action' | 'remove_transfers', jobs: Transfer[], options: Record<string, boolean>) {
+    if (actLock.current || !jobs.length) return;
+    actLock.current = true;
     setBusy(true);
     try {
       await invoke(command, { ids: jobs.map(job => job.id), ...options });
-      refresh();
-      setConfirm(undefined);
+      await refresh();
+      setConfirmIds(undefined);
     } catch (error) {
       report(String(error), true);
     } finally {
+      actLock.current = false;
       setBusy(false);
     }
   }
@@ -265,7 +279,7 @@ export function TransferList({ items, report, refresh, onNew }: { onNew: () => v
             {active.length ? <Pause size={15}/> : <Play size={15}/>}
             {active.length ? 'Pause' : failed.length === pending.length ? 'Retry' : 'Resume'}
           </button>
-          <button disabled={busy} onClick={() => setConfirm(pending)}>Cancel</button>
+          <button disabled={busy} onClick={() => setConfirmIds(pending.map(j => j.id))}>Cancel</button>
         </div>}
       </div>
       {!complete && <>
@@ -292,7 +306,7 @@ export function TransferList({ items, report, refresh, onNew }: { onNew: () => v
           {job.state !== 'complete' && <>
             <button className="tx-icon" aria-label={(isActiveTransfer(job) ? 'Pause ' : 'Resume ') + job.file.name} disabled={busy}
               onClick={() => void act('transfer_action', [job], {pause:isActiveTransfer(job)})}>{isActiveTransfer(job) ? <Pause size={15}/> : <Play size={15}/>}</button>
-            <button className="tx-icon" aria-label={'Cancel '+job.file.name} disabled={busy} onClick={() => setConfirm([job])}><X size={16}/></button>
+            <button className="tx-icon" aria-label={'Cancel '+job.file.name} disabled={busy} onClick={() => setConfirmIds([job.id])}><X size={16}/></button>
           </>}
         </div>)}
       </div>}
@@ -308,9 +322,9 @@ export function TransferList({ items, report, refresh, onNew }: { onNew: () => v
       <header><h2>Completed</h2><button disabled={busy} onClick={() => void act('remove_transfers', completed, {cancel:false})}>Clear completed</button></header>
       {history.map(card)}
     </div>}
-    {confirm && <Modal className="tx-confirm" title="Cancel download?" onClose={() => { if (!busy) setConfirm(undefined); }}>
+    {confirm && confirm.length > 0 && <Modal className="tx-confirm" title="Cancel download?" onClose={() => { if (!busy) setConfirmIds(undefined); }}>
       <div className="modal-body"><p>This stops {confirm.length === 1 ? 'the selected file' : `${confirm.length} files`} and discards partial download data where possible. Completed files stay in your library.</p></div>
-      <footer className="modal-footer"><button className="button secondary" disabled={busy} onClick={() => setConfirm(undefined)}>Keep downloading</button>
+      <footer className="modal-footer"><button className="button secondary" disabled={busy} onClick={() => setConfirmIds(undefined)}>Keep downloading</button>
         <button className="button danger-button" disabled={busy} onClick={() => void act('remove_transfers', confirm, { cancel: true })}>Cancel download</button></footer>
     </Modal>}
   </div>;

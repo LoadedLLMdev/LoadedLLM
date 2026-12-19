@@ -2,16 +2,29 @@ use crate::{background, AppLibrary, Library};
 use reqwest::{blocking::Client, redirect::Policy};
 use std::{
     io::Read,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tauri::{ipc::Channel, AppHandle, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+static BETA_CRED_LOCK: Mutex<()> = Mutex::new(());
+static UPDATING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_updating() -> bool {
+    UPDATING.load(Ordering::Acquire)
+}
+
 #[derive(Default)]
 pub struct UpdateLock(pub Arc<Mutex<()>>);
 
 fn ready(lib: &Library, installing: bool) -> Result<(), String> {
+    if installing && UPDATING.load(Ordering::Acquire) {
+        return Err("An update is already being installed.".into());
+    }
     let inner = lib.inner.lock().unwrap();
     if inner.catalog.offline {
         return Err("Turn off Work offline to check for updates.".into());
@@ -45,13 +58,21 @@ fn ready(lib: &Library, installing: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn package_url(version: &str) -> String {
-    let file = if cfg!(target_os = "macos") {
-        "LoadedLLM.app.tar.gz"
+fn platform_package_name() -> Result<&'static str, String> {
+    if cfg!(target_os = "macos") {
+        Ok("LoadedLLM.app.tar.gz")
+    } else if cfg!(target_os = "windows") {
+        Ok("LoadedLLM-Windows-x64-setup.exe")
     } else {
-        "LoadedLLM-Windows-x64-setup.exe"
-    };
-    format!("https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v{version}/{file}")
+        Err("Updates are not supported on this operating system.".into())
+    }
+}
+
+fn package_url(version: &str) -> Result<String, String> {
+    let file = platform_package_name()?;
+    Ok(format!(
+        "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v{version}/{file}"
+    ))
 }
 
 // Only private builds contain the beta verification key and repository name.
@@ -96,6 +117,9 @@ fn manifest(token: Option<&str>) -> Result<serde_json::Value, String> {
         url.to_owned()
     };
     let client = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .referer(false)
         .timeout(Duration::from_secs(20))
         .redirect(Policy::none())
         .build()
@@ -170,6 +194,9 @@ pub async fn set_beta_access(state: AppLibrary<'_>, token: String) -> Result<(),
             }
             manifest(Some(t))?;
         }
+        let _cred_guard = BETA_CRED_LOCK
+            .lock()
+            .map_err(|_| "Credential lock poisoned.".to_owned())?;
         crate::credentials::set_beta(t).map_err(String::from)
     })
     .await
@@ -180,6 +207,9 @@ fn access(beta: bool) -> Result<Option<String>, String> {
         return Ok(None);
     }
     beta_api()?;
+    let _cred_guard = BETA_CRED_LOCK
+        .lock()
+        .map_err(|_| "Credential lock poisoned.".to_owned())?;
     crate::credentials::beta_token()?
         .map(Some)
         .ok_or_else(|| "Reconnect your private beta access.".into())
@@ -198,14 +228,10 @@ fn check(app: &AppHandle, lib: &Library, token: Option<&str>) -> Result<Option<U
     if let Some(u) = &update {
         let url = u.download_url.as_str();
         let valid = if token.is_some() {
-            let name = if cfg!(target_os = "macos") {
-                "LoadedLLM.app.tar.gz"
-            } else {
-                "LoadedLLM-Windows-x64-setup.exe"
-            };
+            let name = platform_package_name()?;
             url == private_url(&beta_api()?, name)
         } else {
-            url == package_url(&u.version)
+            url == package_url(&u.version)?
         };
         if !valid {
             return Err("Unexpected update source.".into());
@@ -251,12 +277,18 @@ pub async fn install_update(
             .ok_or("The release changed. Check again.")?;
         const LIMIT: u64 = 128 * 1024 * 1024;
         let client = Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .referer(false)
             .timeout(Duration::from_secs(300))
             .redirect(Policy::custom(move |attempt| {
                 let url = attempt.url();
                 if !beta
                     && attempt.previous().len() <= 3
                     && url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.port().is_none_or(|p| p == 443)
                     && matches!(
                         url.host_str(),
                         Some(
@@ -302,6 +334,14 @@ pub async fn install_update(
             }
         }
         ready(&lib, true)?;
+        struct UpdatingGuard;
+        impl Drop for UpdatingGuard {
+            fn drop(&mut self) {
+                UPDATING.store(false, Ordering::Release);
+            }
+        }
+        UPDATING.store(true, Ordering::Release);
+        let _updating_guard = UpdatingGuard;
         let _ = progress.send(100);
         // Tauri verifies both the package and its signed version before installation.
         update

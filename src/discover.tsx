@@ -20,10 +20,16 @@ export interface HubSearchItem {
 }
 
 function parseExactRepo(input: string): string | null {
-  const clean = input.trim().replace(/\/+$/, '').replace(/^https?:\/\/huggingface\.co\//i, '');
+  const clean = input.trim().replace(/\/+$/, '').replace(/^https:\/\/huggingface\.co\//i, '');
   const parts = clean.split('/');
   if (parts.length !== 2) return null;
-  if (parts.every(p => p.length > 0 && p.length <= 96 && /^[a-zA-Z0-9._-]+$/.test(p) && !p.startsWith('.') && !p.endsWith('.'))) {
+  if (parts.every(p =>
+    p.length > 0 && p.length <= 96
+    && /^[a-zA-Z0-9._-]+$/.test(p)
+    && !p.startsWith('.') && !p.endsWith('.')
+    && !p.startsWith('-') && !p.endsWith('-')
+    && !p.includes('..') && !p.includes('--')
+  )) {
     return clean;
   }
   return null;

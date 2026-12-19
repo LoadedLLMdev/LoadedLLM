@@ -22,7 +22,7 @@ use std::{
 };
 
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024 * 1024;
-const MAX_GIT_BLOB_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_GIT_BLOB_BYTES: u64 = 4 * 1024 * 1024;
 const DISK_RESERVE: u64 = 256 * 1024 * 1024;
 const PARALLEL_MIN_BYTES: u64 = 32 * 1024 * 1024;
 const PARALLEL_CHUNK_BYTES: u64 = 16 * 1024 * 1024;
@@ -68,6 +68,9 @@ pub fn enqueue(
     selection: Vec<String>,
     root: String,
 ) -> Result<usize, String> {
+    if crate::updates::is_updating() {
+        return Err("An update is being installed. Wait for the restart.".into());
+    }
     let repo = valid_repo(&repo)?;
     if selection.is_empty() || selection.len() > 100 {
         return Err("Select between 1 and 100 repository files.".into());
@@ -455,12 +458,25 @@ fn verify_file(file: &mut File, expected: &RemoteFile, size: u64) -> Result<bool
     Ok(format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest))
 }
 
+fn is_binary_weight_file(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.ends_with(".gguf")
+        || low.ends_with(".safetensors")
+        || low.ends_with(".onnx")
+        || low.ends_with(".onnx_data")
+        || low.ends_with(".onnx.data")
+}
+
 fn verified_size(expected: &RemoteFile) -> Result<u64, String> {
     let size = expected
         .size
         .filter(|&size| size <= MAX_FILE_BYTES)
         .ok_or("A trusted size below the 256 GiB per-file limit is required.")?;
-    if expected.hash.is_none() && (size > MAX_GIT_BLOB_BYTES || expected.git_blob.is_none()) {
+    if expected.hash.is_none()
+        && (is_binary_weight_file(&expected.name)
+            || size > MAX_GIT_BLOB_BYTES
+            || expected.git_blob.is_none())
+    {
         return Err(
             "Hugging Face did not publish the integrity information required for this file.".into(),
         );
@@ -564,6 +580,7 @@ fn write_all_at(file: &Mutex<&mut File>, mut offset: u64, mut data: &[u8]) -> io
 fn download_parallel(
     library: &Library,
     job: &Download,
+    directory: &Directory,
     file: &mut File,
     base_offset: u64,
     size: u64,
@@ -739,6 +756,10 @@ fn download_parallel(
                                     break;
                                 }
                             };
+                            if let Err(e) = check_disk(directory, expected_len.saturating_sub(written)) {
+                                set_err_ref(e);
+                                return;
+                            }
                             if let Err(e) = write_all_at(file_ref, start + written, &buf[..n]) {
                                 set_err_ref(e.to_string());
                                 return;
@@ -774,7 +795,8 @@ fn download_parallel(
 
     if fallback.load(Ordering::Relaxed) {
         let f = file_lock.lock().unwrap();
-        let _ = f.set_len(base_offset);
+        f.set_len(base_offset)
+            .map_err(|e| format!("Failed to reset partial download file: {e}"))?;
         return Ok(ParallelOutcome::FallbackSingle);
     }
 
@@ -784,7 +806,9 @@ fn download_parallel(
 
     if let Some(err) = first_err.into_inner().unwrap() {
         let f = file_lock.lock().unwrap();
-        let _ = f.set_len(contiguous_bytes);
+        if let Err(te) = f.set_len(contiguous_bytes) {
+            return Err(format!("{err} (also failed to truncate partial file: {te})"));
+        }
         progress(library, &job.id, contiguous_bytes, Some(size), 0);
         return Err(err);
     }
@@ -792,7 +816,8 @@ fn download_parallel(
     if contiguous_chunks < num_chunks {
         // Paused or cancelled mid-download: truncate cleanly to the verified contiguous prefix
         let f = file_lock.lock().unwrap();
-        let _ = f.set_len(contiguous_bytes);
+        f.set_len(contiguous_bytes)
+            .map_err(|e| format!("Failed to truncate partial download file: {e}"))?;
         progress(library, &job.id, contiguous_bytes, Some(size), 0);
         return Ok(ParallelOutcome::Paused);
     }
@@ -849,7 +874,7 @@ fn transfer(library: &Library, job: &Download) -> Result<Option<String>, String>
         }
         let mut used_parallel_done = false;
         if size.saturating_sub(received) >= PARALLEL_MIN_BYTES {
-            match download_parallel(library, job, &mut file, received, size)? {
+            match download_parallel(library, job, &directory, &mut file, received, size)? {
                 ParallelOutcome::Done => {
                     received = size;
                     used_parallel_done = true;

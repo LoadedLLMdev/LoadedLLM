@@ -647,9 +647,9 @@ fn run_bench(
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let tmp = env::temp_dir().join(format!("llma-bench-{stamp}"));
+        let tmp = env::temp_dir().join(format!("llma-bench-{}-{stamp}", std::process::id()));
         let store_dir = tmp.join("store");
-        fs::create_dir_all(&tmp)?;
+        fs::create_dir(&tmp)?;
         let base_st = tmp.join("model-base.safetensors");
         let ablit_st = tmp.join("model-abliterated.safetensors");
 

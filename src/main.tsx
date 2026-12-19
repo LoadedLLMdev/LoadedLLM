@@ -98,23 +98,40 @@ function App() {
       if (!connectedRef.current) { setConnected(true); connectedRef.current = true; }
     } catch (error) { setConnectionError(String(error)); }
   }, []);
+  const lastPollError = useRef('');
   const refreshTransfers = useCallback(async () => {
     try { setTransfers(await invoke<Transfer[]>('transfer_list')); }
-    catch (error) { if (connectedRef.current) showToast(String(error), true); }
+    catch (error) {
+      const msg = String(error);
+      if (connectedRef.current && lastPollError.current !== msg) {
+        lastPollError.current = msg;
+        showToast(msg, true);
+      }
+    }
   }, [showToast]);
   const refreshArchives = useCallback(async () => {
-    try { setArchiveOverview(await invoke<ArchiveOverview>('archive_store_info')); }
-    catch (error) { if (connectedRef.current) showToast(String(error), true); }
+    try {
+      setArchiveOverview(await invoke<ArchiveOverview>('archive_store_info'));
+      lastPollError.current = '';
+    }
+    catch (error) {
+      const msg = String(error);
+      if (connectedRef.current && lastPollError.current !== msg) {
+        lastPollError.current = msg;
+        showToast(msg, true);
+      }
+    }
   }, [showToast]);
 
   useEffect(() => {
-    void refresh(); void refreshTransfers(); void refreshArchives();
-    const timer = window.setInterval(() => {
-      void refresh();
-      void refreshTransfers();
-      void refreshArchives();
-    }, 850);
-    return () => window.clearInterval(timer);
+    let stopped = false;
+    let timer = 0;
+    async function poll() {
+      await Promise.all([refresh(), refreshTransfers(), refreshArchives()]);
+      if (!stopped) timer = window.setTimeout(poll, 850);
+    }
+    void poll();
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, [refresh, refreshTransfers, refreshArchives]);
   useEffect(() => {
     if (!toast) return;

@@ -1,8 +1,11 @@
 import { build } from 'vite';
+import { createHash } from 'node:crypto';
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { watch } from 'node:fs';
 
 const destination = 'LoadedLLM-Preview.html';
+const sha256 = content => `'sha256-${createHash('sha256').update(content, 'utf8').digest('base64')}'`;
+
 async function render() {
   const { output } = await build({
     logLevel: 'error',
@@ -21,14 +24,32 @@ async function render() {
     throw new Error('Cannot embed every asset. Keeping the previous offline preview.');
   }
   const sample = await readFile(new URL('./sample.js', import.meta.url), 'utf8');
-  const inline = code => code.replace(/<\/script/gi, '<\\/script');
+  const styleText = String(css.source).replace(/<\/style/gi, '\\3c /style');
+  const inlineScript = code => code
+    .replace(/<!--/g, '<\\!--')
+    .replace(/<script/gi, '<\\script')
+    .replace(/<\/script/gi, '<\\/script');
+  const sampleText = inlineScript(sample);
+  const appText = inlineScript(script.code);
+  const csp = [
+    "default-src 'none'",
+    `script-src ${sha256(sampleText)} ${sha256(appText)}`,
+    `style-src ${sha256(styleText)} 'unsafe-hashes'`,
+    "style-src-attr 'unsafe-inline'",
+    "img-src data:",
+    "font-src data:",
+    "object-src 'none'",
+    "frame-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
   const html = [
     '<!doctype html><html lang="en"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">',
-    '<title>LoadedLLM Preview</title><style>', css.source, '</style></head>',
-    '<body><div id="root"></div><script>', inline(sample), '</script>',
-    '<script type="module">', inline(script.code), '</script></body></html>'
+    `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
+    '<title>LoadedLLM Preview</title><style>', styleText, '</style></head>',
+    '<body><div id="root"></div><script>', sampleText, '</script>',
+    '<script type="module">', appText, '</script></body></html>'
   ].join('');
   const temp = destination + '.' + process.pid + '.tmp';
   try {

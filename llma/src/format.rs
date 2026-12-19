@@ -7,6 +7,7 @@ pub const DEFAULT_CHUNK_BYTES: usize = 16 * 1024 * 1024; // 16 MiB (cuts NTFS fi
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024 * 1024; // 64 MiB hard cap
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SEGMENTS_PER_FILE: usize = 500_000;
+pub const MAX_TOTAL_SEGMENTS: usize = 1_000_000;
 pub const MAX_DELTA_DEPTH: u8 = 1;
 pub const INLINE_THRESHOLD: usize = 4096;
 
@@ -385,13 +386,13 @@ pub fn hex_decode(hex: &str) -> io::Result<Vec<u8>> {
 }
 
 pub fn hex_to_hash32(hex: &str) -> io::Result<[u8; 32]> {
-    let v = hex_decode(hex)?;
-    if v.len() != 32 {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Expected 32-byte hash",
+            "Expected 64-character lowercase hex hash",
         ));
     }
+    let v = hex_decode(hex)?;
     let mut arr = [0u8; 32];
     arr.copy_from_slice(&v);
     Ok(arr)
@@ -481,14 +482,43 @@ pub fn validate_manifest(m: &ModelManifest) -> io::Result<()> {
         ));
     }
     let mut total_bytes: u64 = 0;
+    let mut total_segments: usize = 0;
+    let mut seen_paths: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(m.files.len());
+    let mut seen_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
     for f in &m.files {
-        sanitize_rel_path(&f.rel_path)?;
+        let clean_rel = sanitize_rel_path(&f.rel_path)?;
+        let norm_lower = clean_rel.to_ascii_lowercase();
+        if !seen_paths.insert(norm_lower.clone()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Duplicate file path in manifest: {}", f.rel_path),
+            ));
+        }
+        let mut prefix = String::new();
+        let parts: Vec<&str> = norm_lower.split('/').collect();
+        for dir_part in &parts[..parts.len().saturating_sub(1)] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(dir_part);
+            seen_dirs.insert(prefix.clone());
+        }
         if f.segments.len() > MAX_SEGMENTS_PER_FILE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Manifest segment count exceeds limit",
             ));
         }
+        total_segments = total_segments
+            .checked_add(f.segments.len())
+            .filter(|&n| n <= MAX_TOTAL_SEGMENTS)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Manifest total segment count exceeds limit",
+                )
+            })?;
         let _ = hex_to_hash32(&f.sha256)?;
         let mut file_sum: u64 = 0;
         for seg in &f.segments {
@@ -559,6 +589,14 @@ pub fn validate_manifest(m: &ModelManifest) -> io::Result<()> {
         total_bytes = total_bytes.checked_add(f.byte_len).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "Manifest total bytes overflow")
         })?;
+    }
+    for path in &seen_paths {
+        if seen_dirs.contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Manifest path collides with a directory prefix: {path}"),
+            ));
+        }
     }
     if total_bytes != m.original_bytes {
         return Err(io::Error::new(

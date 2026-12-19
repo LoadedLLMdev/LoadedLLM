@@ -24,6 +24,16 @@ pub fn set_token(token: Option<String>) {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
     if let Ok(mut guard) = HF_TOKEN.write() {
+        if let Some(mut old) = guard.take() {
+            // Best-effort memory scrub of replaced token
+            unsafe {
+                let bytes = old.as_bytes_mut();
+                for b in bytes.iter_mut() {
+                    std::ptr::write_volatile(b, 0);
+                }
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        }
         *guard = cleaned;
     }
 }
@@ -50,6 +60,7 @@ pub fn client() -> Result<Client, String> {
     Client::builder()
         .https_only(true)
         .no_proxy()
+        .referer(false)
         .connect_timeout(Duration::from_secs(7))
         .timeout(Duration::from_secs(25))
         .user_agent(concat!("LoadedLLM/", env!("CARGO_PKG_VERSION")))
@@ -81,12 +92,24 @@ pub fn client() -> Result<Client, String> {
 pub fn download_url(repo: &str, revision: &str, file: &str) -> Result<Url, String> {
     let repo = valid_repo(repo)?;
     validate_revision(revision)?;
+    let segments: Vec<&str> = file.split('/').collect();
+    if segments.is_empty()
+        || segments.iter().any(|s| {
+            s.is_empty()
+                || *s == "."
+                || *s == ".."
+                || s.contains('\\')
+                || s.chars().any(|c| c.is_control())
+        })
+    {
+        return Err("Invalid repository file path.".into());
+    }
     let mut url = Url::parse("https://huggingface.co/").unwrap();
     url.path_segments_mut()
         .unwrap()
         .extend(repo.split('/'))
         .extend(["resolve", revision])
-        .extend(file.split('/'));
+        .extend(segments);
     Ok(url)
 }
 
@@ -189,7 +212,7 @@ pub fn fetch_range_bytes(
     response
         .take(max_bytes)
         .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Failed to read response from Hugging Face.".to_owned())?;
     Ok(data)
 }
 
@@ -202,19 +225,32 @@ pub fn list_repo_files(repo: &str) -> Result<(String, Vec<RemoteFile>), String> 
     validate_revision(&revision)?;
     let mut out = Vec::new();
     if let Some(siblings) = value["siblings"].as_array() {
-        for item in siblings {
+        for item in siblings.iter().take(10_000) {
             let Some(name) = json_string(&item["rfilename"]) else {
                 continue;
             };
+            if name.split('/').any(|s| {
+                s.is_empty()
+                    || s == "."
+                    || s == ".."
+                    || s.contains('\\')
+                    || s.chars().any(|c| c.is_control())
+            }) {
+                continue;
+            }
             let size = item["lfs"]["size"]
                 .as_u64()
                 .or_else(|| item["size"].as_u64());
-            let hash = json_string(&item["lfs"]["oid"]);
+            let hash = json_string(&item["lfs"]["sha256"])
+                .or_else(|| json_string(&item["lfs"]["oid"]))
+                .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+            let git_blob = json_string(&item["blobId"])
+                .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()));
             out.push(RemoteFile {
                 name,
                 size,
                 hash,
-                git_blob: json_string(&item["blobId"]),
+                git_blob,
             });
         }
     }
@@ -229,7 +265,7 @@ fn read_bounded(response: Response, cap: u64) -> Result<String, String> {
     response
         .take(cap + 1)
         .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Failed to read metadata from Hugging Face.".to_owned())?;
     if data.len() as u64 > cap {
         return Err("Hugging Face metadata exceeds its size limit.".into());
     }
@@ -568,6 +604,7 @@ fn card(client: &Client, repo: &str, value: &Value, permitted: &impl Fn() -> boo
     card
 }
 
+#[allow(dead_code)]
 pub fn lookup(repo: &str) -> Result<Card, String> {
     lookup_if(repo, &|| true)
 }

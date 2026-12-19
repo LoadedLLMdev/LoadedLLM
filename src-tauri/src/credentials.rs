@@ -23,8 +23,29 @@ trait Store {
 struct Native<'a>(&'a str);
 const BETA: Native = Native("app.loadedllm.library.beta");
 
+fn wipe_bytes(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+fn valid_beta_format(token: &str) -> bool {
+    token.starts_with("github_pat_")
+        && token.len() <= 256
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 pub fn beta_token() -> Result<Option<String>> {
-    BETA.get()
+    match BETA.get()? {
+        Some(token) if valid_beta_format(&token) => Ok(Some(token)),
+        Some(_) => Err(INVALID),
+        None => Ok(None),
+    }
 }
 
 pub fn set_beta(token: &str) -> Result<()> {
@@ -72,19 +93,24 @@ mod windows {
                         Err(VAULT)
                     };
                 }
+                if entry.is_null() {
+                    return Err(VAULT);
+                }
                 let item = &*entry;
                 let value = if item.CredentialBlob.is_null()
                     || !(1..=512).contains(&item.CredentialBlobSize)
                 {
                     Err(INVALID)
                 } else {
-                    let bytes = std::slice::from_raw_parts(
+                    let bytes = std::slice::from_raw_parts_mut(
                         item.CredentialBlob,
                         item.CredentialBlobSize as usize,
                     );
-                    std::str::from_utf8(bytes)
+                    let res = std::str::from_utf8(bytes)
                         .map(|s| Some(s.to_owned()))
-                        .map_err(|_| INVALID)
+                        .map_err(|_| INVALID);
+                    wipe_bytes(bytes);
+                    res
                 };
                 CredFree(entry.cast());
                 value
@@ -124,7 +150,17 @@ mod windows {
 impl Store for Native<'_> {
     fn get(&self) -> Result<Option<String>> {
         match security_framework::passwords::get_generic_password(self.0, self.account()) {
-            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| INVALID),
+            Ok(mut bytes) => {
+                if !(1..=512).contains(&bytes.len()) {
+                    wipe_bytes(&mut bytes);
+                    return Err(INVALID);
+                }
+                let res = std::str::from_utf8(&bytes)
+                    .map(|s| Some(s.to_owned()))
+                    .map_err(|_| INVALID);
+                wipe_bytes(&mut bytes);
+                res
+            }
             Err(e) if e.code() == -25300 => Ok(None), // errSecItemNotFound
             Err(_) => Err(VAULT),
         }

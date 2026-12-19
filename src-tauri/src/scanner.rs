@@ -55,9 +55,9 @@ fn identity(
     } else {
         base
     };
-    let search = Regex::new(r"(?i)(?:[-_.](?:GGUF|ONNX|SafeTensors))$")
-        .unwrap()
-        .replace(search, "");
+    static FORMAT_SUFFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:[-_.](?:GGUF|ONNX|SafeTensors))$").unwrap());
+    let search = FORMAT_SUFFIX.replace(search, "");
     let title = search.trim().replace('_', " ");
     let title = if title.is_empty() {
         stem.to_string()
@@ -280,6 +280,9 @@ pub fn checked_file(record: &Record, access: FileAccess) -> io::Result<(Arc<Dire
     let name = relative
         .file_name()
         .ok_or_else(|| io::Error::other("Missing indexed filename"))?;
+    if name != std::ffi::OsStr::new(&record.filename) {
+        return Err(io::Error::other("The indexed filename does not match its path"));
+    }
     if file_format(path).is_none()
         || relative
             .components()

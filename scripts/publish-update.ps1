@@ -20,19 +20,41 @@ $assets = @{
 }
 $work = Join-Path '.verification' ("feed-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
+$promptedPassword = $false
+if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+    $securePass = Read-Host -Prompt 'Enter updater signing key passphrase' -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePass)
+    try {
+        $plainPass = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+    if ([string]::IsNullOrEmpty($plainPass)) {
+        throw 'Refusing to sign with an empty passphrase. Encrypt your updater signing key with a strong passphrase.'
+    }
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $plainPass
+    $plainPass = $null
+    $promptedPassword = $true
+}
 $feed = [ordered]@{version=$version; platforms=@{}}
-foreach ($platform in $assets.Keys) {
-    $file, $expected = $assets[$platform]
-    $path = Join-Path $work $file
-    $url = "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v$version/$file"
-    Invoke-WebRequest -Uri $url -OutFile $path
-    if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $expected) { throw "Unexpected digest for $file" }
-    node node_modules/@tauri-apps/cli/tauri.js signer sign -f $Key --password '' --app-version $version $path | Out-Null
-    if ($LASTEXITCODE) { throw "Signing failed for $file" }
-    $sig = (Get-Content "$path.sig" -Raw).Trim()
-    $comment = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sig))
-    if (!$comment.Contains("version:$version")) { throw 'Missing signed app version.' }
-    $feed.platforms[$platform] = @{signature=$sig; url=$url}
+try {
+    foreach ($platform in $assets.Keys) {
+        $file, $expected = $assets[$platform]
+        $path = Join-Path $work $file
+        $url = "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v$version/$file"
+        Invoke-WebRequest -Uri $url -OutFile $path
+        if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $expected) { throw "Unexpected digest for $file" }
+        node node_modules/@tauri-apps/cli/tauri.js signer sign -f $Key --app-version $version $path | Out-Null
+        if ($LASTEXITCODE) { throw "Signing failed for $file" }
+        $sig = (Get-Content "$path.sig" -Raw).Trim()
+        $comment = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sig))
+        if ($comment -notmatch "(?m)(?:^|\s)version:$([regex]::Escape($version))(?:\s|$)") { throw 'Missing signed app version.' }
+        $feed.platforms[$platform] = @{signature=$sig; url=$url}
+    }
+} finally {
+    if ($promptedPassword) {
+        Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+    }
 }
 $manifest = Join-Path $work 'latest.json'
 $feed | ConvertTo-Json -Depth 6 | Set-Content $manifest -Encoding utf8NoBOM

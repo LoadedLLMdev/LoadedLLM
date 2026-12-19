@@ -362,6 +362,8 @@ impl Directory {
 
     pub fn entries(&self, remaining: usize) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
+        let mut raw_seen = 0usize;
+        let max_raw = remaining.saturating_mul(4).max(1024);
         let mut words = vec![0u64; 8192];
         let bytes = (words.len() * 8) as u32;
         let mut kind = FileFullDirectoryRestartInfo;
@@ -400,11 +402,16 @@ impl Directory {
                 if length == 0
                     || length % 2 != 0
                     || length > 510
-                    || name_at + length > buffer.len()
+                    || name_at.checked_add(length).is_none_or(|end| end > buffer.len())
                     || (next != 0
-                        && (next < name_at - offset + length || offset + next > buffer.len()))
+                        && (next < name_at - offset + length
+                            || offset.checked_add(next).is_none_or(|end| end > buffer.len())))
                 {
                     return Err(bad("Invalid directory entry length"));
+                }
+                raw_seen += 1;
+                if raw_seen > max_raw {
+                    return Err(bad("Directory entry budget exceeded"));
                 }
                 if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                     let wide: Vec<u16> = buffer[name_at..name_at + length]
@@ -442,6 +449,10 @@ impl Directory {
     pub fn delete_file(&self, file: &File, _name: &OsStr) -> io::Result<()> {
         delete(file)
     }
+
+    pub fn restrict_private(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub fn publish_in_place(file: &File, name: &OsStr) -> io::Result<()> {
@@ -450,10 +461,14 @@ pub fn publish_in_place(file: &File, name: &OsStr) -> io::Result<()> {
     let name: Vec<u16> = name.encode_wide().collect();
     let bytes = size_of::<FILE_RENAME_INFORMATION>() + name.len() * 2;
     let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    let base = storage.as_mut_ptr().cast::<u8>();
+    let info = base.cast::<FILE_RENAME_INFORMATION>();
     unsafe {
-        (*info).FileNameLength = (name.len() * 2) as u32;
-        std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len());
+        std::ptr::addr_of_mut!((*info).FileNameLength).write((name.len() * 2) as u32);
+        let dst = base
+            .add(offset_of!(FILE_RENAME_INFORMATION, FileName))
+            .cast::<u16>();
+        std::ptr::copy_nonoverlapping(name.as_ptr(), dst, name.len());
     }
     // A single name with a null RootDirectory renames the open file in its present directory.
     // ReplaceIfExists is zero, so another file can never be replaced.

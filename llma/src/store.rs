@@ -13,8 +13,108 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_IMPORT_EXPANSION_RATIO: u64 = 256;
+const MIN_EXPANSION_CHECK_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_INDEX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_PACK_RECORD_LEN: u64 = (crate::format::MAX_CHUNK_BYTES + 2 * 1024 * 1024) as u64;
+
+fn read_bounded_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let f = File::open(path)?;
+    let mut buf = Vec::new();
+    f.take(limit + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("File exceeds size cap: {}", path.display()),
+        ));
+    }
+    Ok(buf)
+}
+
+#[cfg(windows)]
+fn move_file_ex(src: &Path, dst: &Path, flags: u32) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), flags) };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        // MOVEFILE_REPLACE_EXISTING (0x1) | MOVEFILE_WRITE_THROUGH (0x8)
+        move_file_ex(src, dst, 0x1 | 0x8)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
+}
+
+fn non_replacing_publish(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        // MOVEFILE_WRITE_THROUGH (0x8) without MOVEFILE_REPLACE_EXISTING refuses overwrite
+        move_file_ex(src, dst, 0x8)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(src, dst)?;
+        let _ = fs::remove_file(src);
+        Ok(())
+    }
+}
+
+fn create_dir_no_symlink(base: &Path, rel_parent: &Path) -> io::Result<()> {
+    let base_meta = fs::symlink_metadata(base)?;
+    if base_meta.file_type().is_symlink() || !base_meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Refusing symlink or non-directory destination: {}", base.display()),
+        ));
+    }
+    let mut cur = base.to_path_buf();
+    for comp in rel_parent.components() {
+        let std::path::Component::Normal(part) = comp else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid path component in restore destination",
+            ));
+        };
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("Refusing symlink or non-directory component: {}", cur.display()),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&cur)?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const PACK_TARGET_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB per packfile (1 fsync + 1 Defender scan per 256 MiB)
@@ -382,8 +482,12 @@ impl PackStore {
         let now = SystemTime::now();
         if let Ok(entries) = fs::read_dir(&staging) {
             for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_symlink() {
+                    continue;
+                }
                 let p = entry.path();
-                let recent = fs::metadata(&p)
+                let recent = fs::symlink_metadata(&p)
                     .ok()
                     .and_then(|m| m.modified().ok())
                     .and_then(|t| now.duration_since(t).ok())
@@ -391,9 +495,9 @@ impl PackStore {
                 if recent {
                     continue;
                 }
-                if p.is_dir() {
+                if ft.is_dir() {
                     let _ = fs::remove_dir_all(&p);
-                } else {
+                } else if ft.is_file() {
                     let _ = fs::remove_file(&p);
                 }
             }
@@ -401,7 +505,11 @@ impl PackStore {
     }
 
     fn blob_path(&self, blob_id: &str) -> io::Result<PathBuf> {
-        if blob_id.len() != 64 || !blob_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if blob_id.len() != 64
+            || !blob_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("Invalid blob id: {blob_id:?}"),
@@ -431,7 +539,7 @@ impl PackStore {
     }
 
     fn load_sketch_index(&self) -> SketchIndex {
-        let Ok(bytes) = fs::read(self.sketch_index_path()) else {
+        let Ok(bytes) = read_bounded_file(&self.sketch_index_path(), MAX_INDEX_BYTES) else {
             return SketchIndex {
                 version: 1,
                 entries: Vec::new(),
@@ -449,17 +557,55 @@ impl PackStore {
         self.atomic_write(&self.sketch_index_path(), &data)
     }
 
-    fn load_pack_index(&self) -> PackIndex {
-        let Ok(bytes) = fs::read(self.pack_index_path()) else {
-            return PackIndex {
-                version: 1,
-                blobs: HashMap::new(),
-            };
+    fn lock_exclusive(&self) -> io::Result<File> {
+        let lock_path = self.root.join(".store.lock");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&lock_path)?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn has_packfiles(&self) -> io::Result<bool> {
+        let packs_dir = self.root.join("packs");
+        let entries = match fs::read_dir(&packs_dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
         };
-        serde_json::from_slice(&bytes).unwrap_or(PackIndex {
-            version: 1,
-            blobs: HashMap::new(),
-        })
+        for entry in entries {
+            let entry = entry?;
+            if entry.path().extension().and_then(|e| e.to_str()) == Some("llmp") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn load_pack_index(&self) -> io::Result<PackIndex> {
+        match read_bounded_file(&self.pack_index_path(), MAX_INDEX_BYTES) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Corrupt pack_index.json (refusing empty fallback): {e}"),
+                )
+            }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if self.has_packfiles()? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "pack_index.json is missing while .llmp packfiles exist",
+                    ));
+                }
+                Ok(PackIndex {
+                    version: 1,
+                    blobs: HashMap::new(),
+                })
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn save_pack_index(&self, index: &PackIndex) -> io::Result<()> {
@@ -487,14 +633,17 @@ impl PackStore {
         );
         let tmp = staging_dir.join(tmp_name);
         {
-            let mut f = File::create(&tmp)?;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
             f.write_all(data)?;
             f.sync_all()?;
         }
-        if target.exists() {
-            let _ = fs::remove_file(target);
+        if let Err(e) = atomic_replace(&tmp, target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
         }
-        fs::rename(&tmp, target)?;
         Ok(())
     }
 
@@ -506,6 +655,12 @@ impl PackStore {
         pool: &PackHandlePool,
     ) -> io::Result<Vec<u8>> {
         if let Some(loc) = pack_index.blobs.get(blob_id) {
+            if loc.len < CHUNK_HEADER_LEN as u64 || loc.len > MAX_PACK_RECORD_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Pack record length out of bounds for {blob_id}"),
+                ));
+            }
             return pool.read_slice(&loc.pack, loc.offset, loc.len as usize);
         }
         let path = self.blob_path(blob_id)?;
@@ -548,9 +703,9 @@ impl PackStore {
     /// Read and decode a single blob from disk (supports both packfiles & legacy loose blobs),
     /// enforcing `delta_depth <= 1` and verifying BLAKE3.
     pub fn read_blob(&self, blob_id: &str) -> io::Result<Vec<u8>> {
-        let pack_index = self.load_pack_index();
+        let pack_index = self.load_pack_index()?;
         let pool = PackHandlePool::new(self.root.join("packs"));
-        self.read_blob_cached(blob_id, &pack_index, &pool, 0)
+        self.read_blob_cached(blob_id, &pack_index, &pool, 0, None)
     }
 
     fn read_blob_cached(
@@ -559,6 +714,7 @@ impl PackStore {
         pack_index: &PackIndex,
         pool: &PackHandlePool,
         depth: u8,
+        expected: Option<(CodecId, u32, Option<&str>)>,
     ) -> io::Result<Vec<u8>> {
         if depth > 1 {
             return Err(io::Error::new(
@@ -581,6 +737,18 @@ impl PackStore {
                 format!("Blob header hash mismatch for {blob_id}"),
             ));
         }
+        if let Some((exp_codec, exp_len, exp_base)) = expected {
+            let hdr_base = hdr.has_base.then(|| hex_encode(&hdr.base_blake3));
+            if hdr.codec != exp_codec
+                || hdr.uncompressed_len != exp_len
+                || hdr_base.as_deref() != exp_base
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Blob header metadata does not match manifest for {blob_id}"),
+                ));
+            }
+        }
         let payload_end = CHUNK_HEADER_LEN + hdr.payload_len as usize;
         if record.len() < payload_end {
             return Err(io::Error::new(
@@ -597,7 +765,7 @@ impl PackStore {
                     "Self-referential delta blob",
                 ));
             }
-            Some(self.read_blob_cached(&base_id, pack_index, pool, depth + 1)?)
+            Some(self.read_blob_cached(&base_id, pack_index, pool, depth + 1, None)?)
         } else {
             None
         };
@@ -628,7 +796,7 @@ impl PackStore {
                 continue;
             }
             let meta = fs::metadata(&path)?;
-            if meta.len() as usize > MAX_MANIFEST_BYTES {
+            if meta.len() > MAX_MANIFEST_BYTES as u64 {
                 continue;
             }
             let data = fs::read(&path)?;
@@ -644,7 +812,7 @@ impl PackStore {
     pub fn load_manifest(&self, model_id: &str) -> io::Result<ModelManifest> {
         let path = self.manifest_path(model_id)?;
         let meta = fs::metadata(&path)?;
-        if meta.len() as usize > MAX_MANIFEST_BYTES {
+        if meta.len() > MAX_MANIFEST_BYTES as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Manifest exceeds size cap",
@@ -692,7 +860,14 @@ impl PackStore {
     /// Full storage accounting with ZERO double-counting of shared chunks (works across both packs & loose blobs).
     pub fn summary(&self) -> io::Result<StoreSummary> {
         let manifests = self.list_manifests()?;
-        let pack_index = self.load_pack_index();
+        let pack_index = match self.load_pack_index() {
+            Ok(idx) => idx,
+            Err(_) if manifests.is_empty() && !self.pack_index_path().exists() => PackIndex {
+                version: 1,
+                blobs: HashMap::new(),
+            },
+            Err(e) => return Err(e),
+        };
         let mut blob_owners: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut model_blobs: HashMap<String, BTreeSet<String>> = HashMap::new();
 
@@ -808,6 +983,7 @@ impl PackStore {
 
     /// Delete an archived model's manifest and sweep/compact any unreferenced blobs & packfiles.
     pub fn delete_model(&self, model_id: &str) -> io::Result<u64> {
+        let _lock = self.lock_exclusive()?;
         let path = self.manifest_path(model_id)?;
         if !path.exists() {
             return Err(io::Error::new(
@@ -816,12 +992,17 @@ impl PackStore {
             ));
         }
         fs::remove_file(&path)?;
-        self.gc()
+        self.gc_unlocked()
     }
 
     /// Garbage-collect unreferenced loose blobs, unreferenced/partially-dead packfiles (with compaction),
     /// stale sketch entries, and orphaned staging files.
     pub fn gc(&self) -> io::Result<u64> {
+        let _lock = self.lock_exclusive()?;
+        self.gc_unlocked()
+    }
+
+    fn gc_unlocked(&self) -> io::Result<u64> {
         self.clean_staging();
         let manifests = self.list_manifests()?;
         let mut live: HashSet<String> = HashSet::new();
@@ -863,7 +1044,7 @@ impl PackStore {
         }
 
         // 2. Sweep dead packfiles & compact partially-dead packfiles in `packs/`
-        let mut pack_index = self.load_pack_index();
+        let mut pack_index = self.load_pack_index()?;
         let mut index_changed = false;
         let packs_dir = self.root.join("packs");
 
@@ -925,10 +1106,27 @@ impl PackStore {
                 let mut f = File::open(&old_path)?;
                 let mut live_sum = 0u64;
                 for (blob_id, loc) in items {
+                    if loc.len < CHUNK_HEADER_LEN as u64 || loc.len > MAX_PACK_RECORD_LEN {
+                        writer.abort();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Corrupt pack record length during gc for {blob_id}"),
+                        ));
+                    }
                     f.seek(SeekFrom::Start(loc.offset))?;
                     let mut raw = vec![0u8; loc.len as usize];
                     f.read_exact(&mut raw)?;
                     let hdr = ChunkHeader::decode(&raw[..CHUNK_HEADER_LEN])?;
+                    let expected_hash = hex_to_hash32(&blob_id)?;
+                    if hdr.raw_blake3 != expected_hash
+                        || hdr.payload_len as usize != raw.len() - CHUNK_HEADER_LEN
+                    {
+                        writer.abort();
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Corrupt blob header during gc for {blob_id}"),
+                        ));
+                    }
                     writer.append_blob(&blob_id, &hdr, &raw[CHUNK_HEADER_LEN..])?;
                     live_sum += loc.len;
                 }
@@ -973,7 +1171,7 @@ impl PackStore {
         mode: CompressionMode,
     ) -> io::Result<EstimateSummary> {
         let index = self.load_sketch_index();
-        let pack_index = self.load_pack_index();
+        let pack_index = self.load_pack_index()?;
         let pool = PackHandlePool::new(self.root.join("packs"));
 
         type ChunkKey = (TensorDtype, u32, Option<String>, u32);
@@ -1122,7 +1320,7 @@ impl PackStore {
                         }
                     } else if let Some((base_blob_id, base_mid)) = store_lookup.get(&vc.key) {
                         let base_bytes = self
-                            .read_blob_cached(base_blob_id, &pack_index, &pool, 0)
+                            .read_blob_cached(base_blob_id, &pack_index, &pool, 0, None)
                             .ok();
                         let enc = compress_best(&buf, base_bytes.as_deref(), vc.dtype, mode)?;
                         s_stored += (CHUNK_HEADER_LEN + enc.payload.len()) as u64;
@@ -1286,8 +1484,9 @@ impl PackStore {
             speed_bps: 0,
         });
 
-        // 2. Load existing pack index + sketch index for O(1) dedup and depth-1 base discovery
-        let mut pack_index = self.load_pack_index();
+        // 2. Acquire exclusive store lock and load existing pack index + sketch index
+        let _store_lock = self.lock_exclusive()?;
+        let mut pack_index = self.load_pack_index()?;
         let mut sketch_index = self.load_sketch_index();
 
         let mut by_name: HashMap<(TensorDtype, u32, String, u32), Vec<usize>> = HashMap::new();
@@ -1544,7 +1743,7 @@ impl PackStore {
                                     if entry.blob_id == blob_id {
                                         return None;
                                     }
-                                    self.read_blob_cached(&entry.blob_id, pack_idx_ref, pool_ref, 0)
+                                    self.read_blob_cached(&entry.blob_id, pack_idx_ref, pool_ref, 0, None)
                                         .ok()
                                         .map(|bytes| {
                                             (entry.blob_id.clone(), entry.model_id.clone(), bytes)
@@ -1931,27 +2130,44 @@ impl PackStore {
             .map(|n| n.get())
             .unwrap_or(8);
         let num_workers = total_cpus.saturating_sub(1).clamp(2, 16);
-        let qdepth = (num_workers * 2).clamp(8, 24);
+        let max_window = num_workers.clamp(2, 6);
+        let qdepth = max_window;
         let abort_flag = Arc::new(AtomicBool::new(false));
+        let window_gate = Arc::new((Mutex::new((0usize, false)), Condvar::new()));
 
         let (job_tx, job_rx) = mpsc::sync_channel::<(usize, &SegmentRef)>(qdepth);
         let (out_tx, out_rx) = mpsc::sync_channel::<io::Result<(usize, Vec<u8>)>>(qdepth);
         let shared_rx = Arc::new(Mutex::new(job_rx));
 
         std::thread::scope(|scope| -> io::Result<(u64, String)> {
-            // Dispatcher feeds segments continuously
+            // Dispatcher feeds segments bounded by a sliding window to prevent unbounded reorder RAM
             let abort_d = Arc::clone(&abort_flag);
             let cancel_d = cancel.cloned();
+            let gate_d = Arc::clone(&window_gate);
             let segs = &f.segments;
             scope.spawn(move || {
                 for (seq, seg) in segs.iter().enumerate() {
-                    if abort_d.load(Ordering::Relaxed)
+                    let (lock, cvar) = &*gate_d;
+                    let mut guard = lock.lock().unwrap();
+                    while seq >= guard.0.saturating_add(max_window) && !guard.1 {
+                        if abort_d.load(Ordering::Relaxed)
+                            || cancel_d
+                                .as_ref()
+                                .is_some_and(|c| c.load(Ordering::Relaxed))
+                        {
+                            return;
+                        }
+                        guard = cvar.wait(guard).unwrap();
+                    }
+                    if guard.1
+                        || abort_d.load(Ordering::Relaxed)
                         || cancel_d
                             .as_ref()
                             .is_some_and(|c| c.load(Ordering::Relaxed))
                     {
                         break;
                     }
+                    drop(guard);
                     if job_tx.send((seq, seg)).is_err() {
                         break;
                     }
@@ -1964,6 +2180,7 @@ impl PackStore {
                 let tx_w = out_tx.clone();
                 let abort_w = Arc::clone(&abort_flag);
                 let cancel_w = cancel.cloned();
+                let gate_w = Arc::clone(&window_gate);
                 scope.spawn(move || loop {
                     if abort_w.load(Ordering::Relaxed)
                         || cancel_w
@@ -1983,9 +2200,17 @@ impl PackStore {
                         SegmentRef::Chunk {
                             blob_id,
                             uncompressed_len,
+                            codec,
+                            base_blob_id,
                             ..
                         } => {
-                            let bytes = self.read_blob_cached(blob_id, pack_index, pool, 0)?;
+                            let bytes = self.read_blob_cached(
+                                blob_id,
+                                pack_index,
+                                pool,
+                                0,
+                                Some((*codec, *uncompressed_len, base_blob_id.as_deref())),
+                            )?;
                             if bytes.len() != *uncompressed_len as usize {
                                 return Err(io::Error::new(
                                     io::ErrorKind::InvalidData,
@@ -1998,6 +2223,9 @@ impl PackStore {
 
                     if res.is_err() {
                         abort_w.store(true, Ordering::Relaxed);
+                        let (lock, cvar) = &*gate_w;
+                        lock.lock().unwrap().1 = true;
+                        cvar.notify_all();
                     }
                     if tx_w.send(res).is_err() {
                         break;
@@ -2012,9 +2240,16 @@ impl PackStore {
             let mut next_seq = 0usize;
             let mut reorder: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
 
+            let signal_stop = || {
+                abort_flag.store(true, Ordering::Relaxed);
+                let (lock, cvar) = &*window_gate;
+                lock.lock().unwrap().1 = true;
+                cvar.notify_all();
+            };
+
             for item in out_rx {
                 if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    abort_flag.store(true, Ordering::Relaxed);
+                    signal_stop();
                     return Err(io::Error::new(
                         io::ErrorKind::Interrupted,
                         "Operation cancelled",
@@ -2023,21 +2258,29 @@ impl PackStore {
                 let (seq, bytes) = match item {
                     Ok(v) => v,
                     Err(e) => {
-                        abort_flag.store(true, Ordering::Relaxed);
+                        signal_stop();
                         return Err(e);
                     }
                 };
                 reorder.insert(seq, bytes);
+                let mut advanced = false;
                 while let Some(buf) = reorder.remove(&next_seq) {
                     hasher.update(&buf);
                     if let Err(e) = on_chunk(&buf) {
-                        abort_flag.store(true, Ordering::Relaxed);
+                        signal_stop();
                         return Err(e);
                     }
                     decoded_len += buf.len() as u64;
                     next_seq += 1;
+                    advanced = true;
+                }
+                if advanced {
+                    let (lock, cvar) = &*window_gate;
+                    lock.lock().unwrap().0 = next_seq;
+                    cvar.notify_all();
                 }
             }
+            signal_stop();
 
             if next_seq != f.segments.len() {
                 return Err(io::Error::new(
@@ -2057,7 +2300,7 @@ impl PackStore {
         mut on_bytes: impl FnMut(u64, &str),
     ) -> io::Result<()> {
         validate_manifest(manifest)?;
-        let pack_index = self.load_pack_index();
+        let pack_index = self.load_pack_index()?;
         let pool = PackHandlePool::new(self.root.join("packs"));
         let mut verified_total = 0u64;
         let mut last_tick = Instant::now();
@@ -2119,24 +2362,49 @@ impl PackStore {
     ) -> io::Result<Vec<PathBuf>> {
         let manifest = self.load_manifest(model_id)?;
         let dest_dir = dest_dir.as_ref();
-        fs::create_dir_all(dest_dir)?;
+        match fs::symlink_metadata(dest_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("Refusing symlink or non-directory destination: {}", dest_dir.display()),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(dest_dir)?;
+            }
+            Err(e) => return Err(e),
+        }
 
-        // Collision preflight check before writing any bytes
+        // Collision preflight check before writing any bytes (symlink_metadata catches dangling symlinks too)
         for f in &manifest.files {
             let rel = sanitize_rel_path(&f.rel_path)?;
             let target = dest_dir.join(&rel);
-            if target.exists() && !overwrite {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "Destination file already exists (refusing silent overwrite): {}",
-                        target.display()
-                    ),
-                ));
+            match fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Refusing to restore over symlink: {}", target.display()),
+                        ));
+                    }
+                    if !overwrite {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!(
+                                "Destination file already exists (refusing silent overwrite): {}",
+                                target.display()
+                            ),
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
             }
         }
 
-        let pack_index = self.load_pack_index();
+        let pack_index = self.load_pack_index()?;
         let pool = PackHandlePool::new(self.root.join("packs"));
         let start = Instant::now();
         let mut done_bytes = 0u64;
@@ -2146,20 +2414,31 @@ impl PackStore {
 
         for f in &manifest.files {
             let rel = sanitize_rel_path(&f.rel_path)?;
-            let final_path = dest_dir.join(&rel);
-            if let Some(parent) = final_path.parent() {
-                fs::create_dir_all(parent)?;
+            if let Some(rel_parent) = Path::new(&rel).parent() {
+                if !rel_parent.as_os_str().is_empty() {
+                    create_dir_no_symlink(dest_dir, rel_parent)?;
+                }
             }
-            let tmp_path = final_path.with_extension(format!(
-                "llma-restore-{}.tmp",
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
+            let final_path = dest_dir.join(&rel);
+            let fname = final_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid restore filename"))?;
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let tmp_path = final_path.with_file_name(format!(
+                "{fname}.llma-restore-{}-{seq}-{nanos}.tmp",
+                std::process::id()
             ));
 
             let res: io::Result<()> = (|| {
-                let out_file = File::create(&tmp_path)?;
+                let out_file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp_path)?;
                 let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, out_file);
 
                 let (written, actual_sha) =
@@ -2214,12 +2493,21 @@ impl PackStore {
             staged_pairs.push((tmp_path, final_path));
         }
 
-        // Publish all verified files atomically
-        for (tmp_path, final_path) in staged_pairs {
-            if final_path.exists() && overwrite {
-                fs::remove_file(&final_path)?;
+        // Publish all verified files atomically (cleaning up remaining staged files on any error)
+        let mut iter = staged_pairs.into_iter();
+        while let Some((tmp_path, final_path)) = iter.next() {
+            let publish_res = if overwrite {
+                atomic_replace(&tmp_path, &final_path)
+            } else {
+                non_replacing_publish(&tmp_path, &final_path)
+            };
+            if let Err(e) = publish_res {
+                let _ = fs::remove_file(&tmp_path);
+                for (rem_tmp, _) in iter {
+                    let _ = fs::remove_file(rem_tmp);
+                }
+                return Err(e);
             }
-            fs::rename(&tmp_path, &final_path)?;
             restored_paths.push(final_path);
         }
 
@@ -2248,16 +2536,31 @@ impl PackStore {
         let req_blobs = Self::manifest_required_blobs(&manifest);
         let manifest_json = serde_json::to_vec(&manifest)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let pack_index = self.load_pack_index();
+        let pack_index = self.load_pack_index()?;
         let pool = PackHandlePool::new(self.root.join("packs"));
 
         let out_path = out_path.as_ref();
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp_path = out_path.with_extension("llma.tmp");
+        let out_fname = out_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid export filename"))?;
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_path = out_path.with_file_name(format!(
+            "{out_fname}.llma-{}-{seq}-{nanos}.tmp",
+            std::process::id()
+        ));
         let res: io::Result<u64> = (|| {
-            let f = File::create(&tmp_path)?;
+            let f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)?;
             let mut w = BufWriter::with_capacity(4 * 1024 * 1024, f);
             let mut hasher = blake3::Hasher::new();
 
@@ -2288,10 +2591,10 @@ impl PackStore {
 
         match res {
             Ok(len) => {
-                if out_path.exists() {
-                    let _ = fs::remove_file(out_path);
+                if let Err(e) = atomic_replace(&tmp_path, out_path) {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(e);
                 }
-                fs::rename(&tmp_path, out_path)?;
                 Ok(len)
             }
             Err(e) => {
@@ -2303,8 +2606,12 @@ impl PackStore {
 
     /// Import a portable `.llma` single-file cold archive into the Pack Store and verify SHA-256.
     pub fn import_cold_archive(&self, llma_path: impl AsRef<Path>) -> io::Result<ModelManifest> {
+        let _store_lock = self.lock_exclusive()?;
         let llma_path = llma_path.as_ref();
-        let file_len = fs::metadata(llma_path)?.len();
+
+        // Open once to eliminate TOCTOU between BLAKE3 trailer verification and parsing
+        let raw_file = File::open(llma_path)?;
+        let file_len = raw_file.metadata()?.len();
         if file_len < (EXPORT_MAGIC.len() + 8 + 8 + 32) as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -2312,9 +2619,9 @@ impl PackStore {
             ));
         }
 
+        let mut f = BufReader::with_capacity(512 * 1024, raw_file);
         // First verify container BLAKE3 trailer over `[0, file_len - 32)`
         {
-            let mut f = BufReader::with_capacity(512 * 1024, File::open(llma_path)?);
             let mut hasher = blake3::Hasher::new();
             let mut rem = file_len - 32;
             let mut buf = vec![0u8; 256 * 1024];
@@ -2334,7 +2641,8 @@ impl PackStore {
             }
         }
 
-        let mut f = BufReader::with_capacity(512 * 1024, File::open(llma_path)?);
+        // Rewind the same verified file handle to parse
+        f.seek(SeekFrom::Start(0))?;
         let mut magic = [0u8; 8];
         f.read_exact(&mut magic)?;
         if magic != EXPORT_MAGIC {
@@ -2345,68 +2653,127 @@ impl PackStore {
         }
         let mut u64_buf = [0u8; 8];
         f.read_exact(&mut u64_buf)?;
-        let manifest_len = u64::from_le_bytes(u64_buf) as usize;
-        if manifest_len == 0 || manifest_len > MAX_MANIFEST_BYTES {
+        let manifest_len_u64 = u64::from_le_bytes(u64_buf);
+        if manifest_len_u64 == 0 || manifest_len_u64 > MAX_MANIFEST_BYTES as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid manifest size in .llma archive",
             ));
         }
+        let manifest_len = manifest_len_u64 as usize;
         let mut manifest_bytes = vec![0u8; manifest_len];
         f.read_exact(&mut manifest_bytes)?;
-        let manifest: ModelManifest = serde_json::from_slice(&manifest_bytes)
+        let mut manifest: ModelManifest = serde_json::from_slice(&manifest_bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         validate_manifest(&manifest)?;
 
-        f.read_exact(&mut u64_buf)?;
-        let blob_count = u64::from_le_bytes(u64_buf);
-        if blob_count > 5_000_000 {
+        // Reject extreme logical expansion bombs on untrusted archives
+        if manifest.original_bytes > MIN_EXPANSION_CHECK_BYTES
+            && manifest.original_bytes > file_len.saturating_mul(MAX_IMPORT_EXPANSION_RATIO)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Blob count exceeds safety limit",
+                "Refusing .llma archive with excessive logical expansion ratio",
             ));
         }
 
-        let mut pack_index = self.load_pack_index();
-        let mut pack_writer = PackWriter::new(&self.root)?;
-
-        for _ in 0..blob_count {
-            let mut id_bytes = [0u8; 32];
-            f.read_exact(&mut id_bytes)?;
-            let blob_id = hex_encode(&id_bytes);
-            f.read_exact(&mut u64_buf)?;
-            let blen = u64::from_le_bytes(u64_buf);
-            if blen < CHUNK_HEADER_LEN as u64
-                || blen > (crate::format::MAX_CHUNK_BYTES + 2 * 1024 * 1024) as u64
-            {
-                pack_writer.abort();
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Blob length out of bounds in .llma archive",
-                ));
-            }
-            let mut raw_blob = vec![0u8; blen as usize];
-            f.read_exact(&mut raw_blob)?;
-            let hdr = ChunkHeader::decode(&raw_blob[..CHUNK_HEADER_LEN])?;
-            if hdr.raw_blake3 != id_bytes
-                || hdr.payload_len as usize != raw_blob.len() - CHUNK_HEADER_LEN
-            {
-                pack_writer.abort();
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Corrupted blob entry in .llma archive",
-                ));
-            }
-            if self
-                .lookup_existing_blob(&blob_id, &id_bytes, &pack_index)
-                .is_none()
-                && !pack_writer.written_locs.contains_key(&blob_id)
-            {
-                pack_writer.append_blob(&blob_id, &hdr, &raw_blob[CHUNK_HEADER_LEN..])?;
-            }
+        // Never allow an imported archive to clobber an existing archived model
+        let manifest_dest = self.manifest_path(&manifest.model_id)?;
+        if manifest_dest.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "An archived model with id '{}' already exists in this store",
+                    manifest.model_id
+                ),
+            ));
         }
 
-        let new_locs = pack_writer.finish()?;
+        // Strip untrusted origin paths from external archives and clear verified flag until re-verified
+        manifest.source_root.clear();
+        manifest.verified_sha256 = false;
+        for file_entry in &mut manifest.files {
+            file_entry.original_path.clear();
+        }
+
+        let required_blobs = Self::manifest_required_blobs(&manifest);
+
+        f.read_exact(&mut u64_buf)?;
+        let blob_count = u64::from_le_bytes(u64_buf);
+        if blob_count > 5_000_000 || blob_count as usize > required_blobs.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Blob count exceeds manifest requirements or safety limit",
+            ));
+        }
+
+        let mut pack_index = self.load_pack_index()?;
+        let mut pack_writer = PackWriter::new(&self.root)?;
+
+        let ingest_res: io::Result<()> = (|| {
+            for _ in 0..blob_count {
+                let mut id_bytes = [0u8; 32];
+                f.read_exact(&mut id_bytes)?;
+                let blob_id = hex_encode(&id_bytes);
+                if !required_blobs.contains(&blob_id) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Refusing unreferenced blob entry in .llma archive",
+                    ));
+                }
+                f.read_exact(&mut u64_buf)?;
+                let blen = u64::from_le_bytes(u64_buf);
+                if blen < CHUNK_HEADER_LEN as u64
+                    || blen > (crate::format::MAX_CHUNK_BYTES + 2 * 1024 * 1024) as u64
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Blob length out of bounds in .llma archive",
+                    ));
+                }
+                let mut raw_blob = vec![0u8; blen as usize];
+                f.read_exact(&mut raw_blob)?;
+                let hdr = ChunkHeader::decode(&raw_blob[..CHUNK_HEADER_LEN])?;
+                if hdr.raw_blake3 != id_bytes
+                    || hdr.payload_len as usize != raw_blob.len() - CHUNK_HEADER_LEN
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Corrupted blob entry in .llma archive",
+                    ));
+                }
+                if self
+                    .lookup_existing_blob(&blob_id, &id_bytes, &pack_index)
+                    .is_none()
+                    && !pack_writer.written_locs.contains_key(&blob_id)
+                {
+                    pack_writer.append_blob(&blob_id, &hdr, &raw_blob[CHUNK_HEADER_LEN..])?;
+                }
+            }
+            // Ensure no unparsed trailing bytes exist before the 32-byte BLAKE3 trailer
+            let pos = f.stream_position()?;
+            if pos != file_len - 32 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unexpected trailing bytes in .llma archive",
+                ));
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = ingest_res {
+            pack_writer.abort();
+            let _ = self.gc_unlocked();
+            return Err(err);
+        }
+
+        let new_locs = match pack_writer.finish() {
+            Ok(locs) => locs,
+            Err(err) => {
+                let _ = self.gc_unlocked();
+                return Err(err);
+            }
+        };
         if !new_locs.is_empty() {
             for (k, v) in new_locs {
                 pack_index.blobs.insert(k, v);
@@ -2414,15 +2781,16 @@ impl PackStore {
             self.save_pack_index(&pack_index)?;
         }
 
-        // Verify full decode + SHA-256 before committing manifest!
+        // Verify full decode + BLAKE3 + SHA-256 before committing manifest!
         if let Err(err) = self.verify_manifest_in_memory(&manifest, None, |_, _| {}) {
-            let _ = self.gc();
+            let _ = self.gc_unlocked();
             return Err(err);
         }
 
+        manifest.verified_sha256 = true;
         let pretty = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write(&self.manifest_path(&manifest.model_id)?, &pretty)?;
+        self.atomic_write(&manifest_dest, &pretty)?;
         Ok(manifest)
     }
 }

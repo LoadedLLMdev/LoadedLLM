@@ -3,7 +3,7 @@ import {
   Archive, ArrowDownRight, ChevronDown, Layers3, Plus, Search, CheckCircle2, FolderOpen, HardDrive, LoaderCircle,
   RotateCcw, ShieldCheck, Trash2, Upload, Download, X
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ArchiveArt } from './archive-art';
 import { ModelLogo } from './model-logo';
 import { Issue } from './library';
@@ -182,8 +182,21 @@ export function ArchiveView({
   onRefresh: () => Promise<void>;
   report: (message: string, error?: boolean) => void;
 }) {
-  const [busyId, setBusyId] = useState('');
+  const [busyAction, setBusyAction] = useState(false);
+  const busyLock = useRef(false);
   const largest = useMemo(() => [...models].sort((a,b) => b.size - a.size).slice(0,3), [models]);
+
+  async function withLock(fn: () => Promise<void>) {
+    if (busyLock.current) return;
+    busyLock.current = true;
+    setBusyAction(true);
+    try {
+      await fn();
+    } finally {
+      busyLock.current = false;
+      setBusyAction(false);
+    }
+  }
 
   const indexedPathSet = useMemo(() => {
     const s = new Set<string>();
@@ -192,101 +205,97 @@ export function ArchiveView({
   }, [indexedFiles]);
 
   const hasOriginalsOnDisk = (m: ArchivedModelInfo) =>
-    m.files.some(f => indexedPathSet.has(localPath(f.originalPath).toLowerCase()));
+    m.files.some(f => f.originalPath && indexedPathSet.has(localPath(f.originalPath).toLowerCase()));
 
   async function pickStoreFolder() {
-    try {
-      const picked = await invoke<string | null>('choose_archive_store');
-      if (picked) {
-        report(`Archive pack store set to ${picked}`);
-        await onRefresh();
+    await withLock(async () => {
+      try {
+        const picked = await invoke<string | null>('choose_archive_store');
+        if (picked) {
+          report(`Archive pack store set to ${picked}`);
+          await onRefresh();
+        }
+      } catch (err) {
+        report(String(err), true);
       }
-    } catch (err) {
-      report(String(err), true);
-    }
+    });
   }
 
   async function importCold() {
-    setBusyId('import');
-    try {
-      const title = await invoke<string | null>('archive_import');
-      if (title) {
-        report(`Imported '${title}' (SHA-256 verified).`);
-        await onRefresh();
+    await withLock(async () => {
+      try {
+        const title = await invoke<string | null>('archive_import');
+        if (title) {
+          report(`Imported '${title}' (SHA-256 verified).`);
+          await onRefresh();
+        }
+      } catch (err) {
+        report(String(err), true);
       }
-    } catch (err) {
-      report(String(err), true);
-    } finally {
-      setBusyId('');
-    }
+    });
   }
 
   async function restoreModel(modelId: string) {
-    setBusyId(modelId);
-    try {
-      const started = await invoke<boolean>('archive_restore', {
-        modelId,
-      });
-      if (started) await onRefresh();
-    } catch (err) {
-      report(String(err), true);
-    } finally {
-      setBusyId('');
-    }
+    await withLock(async () => {
+      try {
+        const started = await invoke<boolean>('archive_restore', {
+          modelId,
+        });
+        if (started) await onRefresh();
+      } catch (err) {
+        report(String(err), true);
+      }
+    });
   }
 
   async function verifyModel(modelId: string) {
-    setBusyId(modelId);
-    try {
-      const msg = await invoke<string>('archive_verify', { modelId });
-      report(msg);
-    } catch (err) {
-      report(String(err), true);
-    } finally {
-      setBusyId('');
-    }
+    await withLock(async () => {
+      try {
+        const msg = await invoke<string>('archive_verify', { modelId });
+        report(msg);
+      } catch (err) {
+        report(String(err), true);
+      }
+    });
   }
 
   async function exportCold(modelId: string) {
-    setBusyId(modelId);
-    try {
-      const written = await invoke<number | null>('archive_export', { modelId });
-      if (written != null) report(`Exported portable .llma archive (${bytes(written)}).`);
-    } catch (err) {
-      report(String(err), true);
-    } finally {
-      setBusyId('');
-    }
+    await withLock(async () => {
+      try {
+        const written = await invoke<number | null>('archive_export', { modelId });
+        if (written != null) report(`Exported portable .llma archive (${bytes(written)}).`);
+      } catch (err) {
+        report(String(err), true);
+      }
+    });
   }
 
   async function deleteArchive(modelId: string) {
-    setBusyId(modelId);
-    try {
-      const reclaimed = await invoke<number | null>('archive_delete', { modelId });
-      if (reclaimed != null) {
-        report(`Archive deleted. Reclaimed ${bytes(reclaimed)}.`);
-        await onRefresh();
+    await withLock(async () => {
+      try {
+        const reclaimed = await invoke<number | null>('archive_delete', { modelId });
+        if (reclaimed != null) {
+          report(`Archive deleted. Reclaimed ${bytes(reclaimed)}.`);
+          await onRefresh();
+        }
+      } catch (err) {
+        report(String(err), true);
       }
-    } catch (err) {
-      report(String(err), true);
-    } finally {
-      setBusyId('');
-    }
+    });
   }
 
   async function deleteOriginals(modelId: string) {
-    setBusyId(modelId);
-    try {
-      const freed = await invoke<number | null>('archive_delete_originals', { modelId });
-      if (freed != null) {
-        report(`Deleted original files. Reclaimed ${bytes(freed)} on disk.`);
-        await onRefresh();
+    await withLock(async () => {
+      try {
+        const freed = await invoke<number | null>('archive_delete_originals', { modelId });
+        if (freed != null) {
+          report(`Deleted original files. Reclaimed ${bytes(freed)} on disk.`);
+          await onRefresh();
+        }
+      } catch (err) {
+        report(String(err), true);
       }
-    } catch (err) {
-      report(String(err), true);
-    } finally {
-      setBusyId('');
-    }
+    });
   }
 
   if (!overview) {
@@ -305,7 +314,7 @@ export function ArchiveView({
   return <div className="archive-layout">
     <header className="archive-header">
       <h1>Archives</h1>
-      <div><button className="button secondary" title="Import a portable LoadedLLM archive (.llma)" disabled={!overview.storePath || busyId === 'import' || running} onClick={importCold}>
+      <div><button className="button secondary" title="Import a portable LoadedLLM archive (.llma)" disabled={!overview.storePath || busyAction || running} onClick={importCold}>
         <Upload size={15}/> Import archive</button>{populated && action}</div>
     </header>
     <section className={`archive-hero ${populated || running ? "archive-compact" : ""}`}>
@@ -330,7 +339,7 @@ export function ArchiveView({
         </div>
       </div>
       <div className="archive-path"><HardDrive size={17}/><span title={localPath(overview.storePath)}>{localPath(overview.storePath) || 'Add a library folder to set the archive location'}</span>
-        <button disabled={running} onClick={pickStoreFolder}><FolderOpen size={15}/> Change folder</button></div>
+        <button disabled={running || busyAction} onClick={pickStoreFolder}><FolderOpen size={15}/> Change folder</button></div>
     </section>
     {job && <section className="archive-job-card">
       <div className="archive-job-head">
@@ -342,8 +351,8 @@ export function ArchiveView({
               : <><X size={16} /> {job.state === 'cancelled' ? 'Cancelled' : 'Failed'}</>}
         </h2>
         {job.state === 'running'
-          ? <button className="button secondary compact-button" onClick={() => void invoke('archive_cancel')}>Cancel</button>
-          : <button className="text-button" onClick={async () => { await invoke('archive_clear_job'); await onRefresh(); }}>Dismiss</button>}
+          ? <button className="button secondary compact-button" onClick={() => { void invoke('archive_cancel').catch(err => report(String(err), true)); }}>Cancel</button>
+          : <button className="text-button" onClick={() => { void invoke('archive_clear_job').then(onRefresh).catch(err => report(String(err), true)); }}>Dismiss</button>}
       </div>
 
       {job.progress && job.state === 'running' && <>
@@ -375,7 +384,7 @@ export function ArchiveView({
             </div>
             <button
               className="button secondary compact-button"
-              disabled={busyId === r.modelId || running || !r.verifiedSha256}
+              disabled={busyAction || running || !r.verifiedSha256}
               onClick={() => deleteOriginals(r.modelId)}
             >
               <Trash2 size={13} /> Delete originals
@@ -399,7 +408,7 @@ export function ArchiveView({
       <div className="archive-list">
           {summary.models.map(m => {
             const originalsPresent = hasOriginalsOnDisk(m);
-            const busy = busyId === m.modelId || job?.state === 'running';
+            const busy = busyAction || job?.state === 'running';
             return <details className="archive-row" key={m.modelId}>
               <summary><Archive size={19}/>
               <div className="archive-row-info">
@@ -431,7 +440,7 @@ export function ArchiveView({
                   </button>
                 )}
                 {originalsPresent && (
-                  <button className="button secondary compact-button archive-remove" disabled={busy} title="Delete original uncompressed files to reclaim space" onClick={() => deleteOriginals(m.modelId)}>
+                  <button className="button secondary compact-button archive-remove" disabled={busy || !m.verifiedSha256} title="Delete original uncompressed files to reclaim space" onClick={() => deleteOriginals(m.modelId)}>
                     <Trash2 size={13} /> Delete originals
                   </button>
                 )}

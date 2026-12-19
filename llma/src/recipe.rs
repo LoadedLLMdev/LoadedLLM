@@ -2,9 +2,86 @@ use crate::format::validate_path_component;
 use crate::parsers::parse_gguf_header_tensors;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+const MAX_RECIPE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TENSOR_TYPE_RULES: usize = 512;
+const MAX_TENSOR_PATTERN_LEN: usize = 512;
+
+pub fn is_valid_base_type(s: &str) -> bool {
+    matches!(
+        s.to_ascii_uppercase().as_str(),
+        "F32"
+            | "F16"
+            | "BF16"
+            | "Q4_0"
+            | "Q4_1"
+            | "Q5_0"
+            | "Q5_1"
+            | "Q8_0"
+            | "Q2_K"
+            | "Q2_K_S"
+            | "Q3_K"
+            | "Q3_K_S"
+            | "Q3_K_M"
+            | "Q3_K_L"
+            | "Q4_K"
+            | "Q4_K_S"
+            | "Q4_K_M"
+            | "Q5_K"
+            | "Q5_K_S"
+            | "Q5_K_M"
+            | "Q6_K"
+            | "IQ1_S"
+            | "IQ1_M"
+            | "IQ2_XXS"
+            | "IQ2_XS"
+            | "IQ2_S"
+            | "IQ2_M"
+            | "IQ3_XXS"
+            | "IQ3_XS"
+            | "IQ3_S"
+            | "IQ3_M"
+            | "IQ4_XS"
+            | "IQ4_NL"
+            | "TQ1_0"
+            | "TQ2_0"
+            | "MXFP4"
+    )
+}
+
+pub fn is_valid_tensor_type(s: &str) -> bool {
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "f32"
+            | "f16"
+            | "bf16"
+            | "q4_0"
+            | "q4_1"
+            | "q5_0"
+            | "q5_1"
+            | "q8_0"
+            | "q2_k"
+            | "q3_k"
+            | "q4_k"
+            | "q5_k"
+            | "q6_k"
+            | "iq2_xxs"
+            | "iq2_xs"
+            | "iq3_xxs"
+            | "iq1_s"
+            | "iq4_nl"
+            | "iq3_s"
+            | "iq2_s"
+            | "iq4_xs"
+            | "iq1_m"
+            | "tq1_0"
+            | "tq2_0"
+            | "mxfp4"
+    )
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +99,56 @@ pub struct QuantRecipe {
     pub from_unsloth_header: bool,
     #[serde(default)]
     pub tensor_count: usize,
+}
+
+impl QuantRecipe {
+    /// Validate all fields before saving, loading, or passing to `llama-quantize`.
+    pub fn validate(&self) -> io::Result<()> {
+        if self.name.trim().is_empty()
+            || self.name.len() > 128
+            || self.name.chars().any(|c| c.is_control())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid recipe name",
+            ));
+        }
+        if !is_valid_base_type(&self.base_type) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unsupported quantization base type: {}", self.base_type),
+            ));
+        }
+        if let Some(ref imatrix) = self.imatrix_file {
+            validate_path_component(imatrix)?;
+        }
+        if self.tensor_types.len() > MAX_TENSOR_TYPE_RULES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Too many tensor-type override rules in recipe",
+            ));
+        }
+        for (pattern, gtype) in &self.tensor_types {
+            if pattern.is_empty()
+                || pattern.len() > MAX_TENSOR_PATTERN_LEN
+                || pattern.starts_with('-')
+                || pattern.contains('=')
+                || pattern.chars().any(|c| c.is_control())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid tensor-type regex pattern in recipe",
+                ));
+            }
+            if !is_valid_tensor_type(gtype) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Unsupported tensor quantization type: {gtype}"),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Map official `ggml_type` u32 ID to the exact string accepted by `llama-quantize --tensor-type`.
@@ -269,6 +396,7 @@ pub fn recipes_dir(store_root: &Path, key: &str) -> io::Result<PathBuf> {
 }
 
 pub fn save_recipe(store_root: &Path, key: &str, recipe: &QuantRecipe) -> io::Result<PathBuf> {
+    recipe.validate()?;
     let dir = recipes_dir(store_root, key)?;
     fs::create_dir_all(&dir)?;
     let safe_name: String = recipe
@@ -280,7 +408,30 @@ pub fn save_recipe(store_root: &Path, key: &str, recipe: &QuantRecipe) -> io::Re
     let path = dir.join(format!("{safe_name}.json"));
     let data = serde_json::to_vec_pretty(recipe)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    fs::write(&path, data)?;
+    if data.len() as u64 > MAX_RECIPE_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Serialized recipe exceeds maximum allowed size",
+        ));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = dir.join(format!("{safe_name}.json.{}-{stamp}.tmp", std::process::id()));
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+    }
+    if let Err(e) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(path)
 }
 
@@ -297,8 +448,20 @@ pub fn load_recipes(store_root: &Path, key: &str) -> Vec<QuantRecipe> {
         if p.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(bytes) = fs::read(&p) {
-            if let Ok(r) = serde_json::from_slice::<QuantRecipe>(&bytes) {
+        let Ok(file) = File::open(&p) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_RECIPE_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > MAX_RECIPE_FILE_BYTES
+        {
+            continue;
+        }
+        if let Ok(r) = serde_json::from_slice::<QuantRecipe>(&bytes) {
+            if r.validate().is_ok() {
                 out.push(r);
             }
         }

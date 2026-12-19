@@ -168,8 +168,8 @@ pub fn write_stamp(meta: &fs::Metadata) -> u64 {
     {
         use std::os::unix::fs::MetadataExt;
         (meta.mtime() as u64)
-            .saturating_mul(1_000_000_000)
-            .saturating_add(meta.mtime_nsec() as u64)
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(meta.mtime_nsec() as u64)
     }
 }
 

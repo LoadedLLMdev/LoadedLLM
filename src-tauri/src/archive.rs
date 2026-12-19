@@ -352,7 +352,25 @@ pub fn start_restore(
     Ok(())
 }
 
+fn ensure_no_archive_job(library: &Library) -> Result<(), String> {
+    if crate::updates::is_updating() {
+        return Err("An update is being installed. Wait for the restart.".into());
+    }
+    if library
+        .archive
+        .lock()
+        .unwrap()
+        .job
+        .as_ref()
+        .is_some_and(|j| j.state == "running")
+    {
+        return Err("Wait for the active archive job to finish first.".into());
+    }
+    Ok(())
+}
+
 pub fn verify_model(library: &Library, model_id: &str) -> Result<String, String> {
+    ensure_no_archive_job(library)?;
     let store = open_store(library)?;
     let manifest = store
         .verify_model(model_id, None, |_, _| {})
@@ -371,11 +389,21 @@ pub fn delete_preview(library: &Library, model_id: &str) -> Result<DeletePreview
 }
 
 pub fn delete_archived(library: &Library, model_id: &str) -> Result<u64, String> {
+    ensure_no_archive_job(library)?;
     let store = open_store(library)?;
     store.delete_model(model_id).map_err(|e| e.to_string())
 }
 
 pub fn export_cold(library: &Library, model_id: &str, out_path: &Path) -> Result<u64, String> {
+    ensure_no_archive_job(library)?;
+    let parent = out_path
+        .parent()
+        .ok_or("Choose a valid export destination folder.")?;
+    let name = out_path
+        .file_name()
+        .ok_or("Choose a valid export filename.")?;
+    secure_fs::validate_segment(name).map_err(|e| e.to_string())?;
+    let _dir = secure_fs::Directory::open(parent).map_err(|e| e.to_string())?;
     let store = open_store(library)?;
     store
         .export_cold_archive(model_id, out_path)
@@ -383,9 +411,12 @@ pub fn export_cold(library: &Library, model_id: &str, out_path: &Path) -> Result
 }
 
 pub fn import_cold(library: &Library, llma_path: &Path) -> Result<String, String> {
+    ensure_no_archive_job(library)?;
     if library.inner.lock().unwrap().catalog.archive_store.is_none() {
         return Err("Choose an archive folder before importing.".into());
     }
+    let (_dir, _file) = secure_fs::open_user_file(llma_path, FileAccess::Read)
+        .map_err(|e| format!("Cannot safely open archive file: {e}"))?;
     let store = open_store(library)?;
     let manifest = store
         .import_cold_archive(llma_path)
@@ -393,40 +424,66 @@ pub fn import_cold(library: &Library, llma_path: &Path) -> Result<String, String
     Ok(manifest.title)
 }
 
-/// Find the indexed LoadedLLM records corresponding to an archived model's original paths.
-pub fn find_existing_originals(library: &Library, model_id: &str) -> Result<(String, Vec<Record>), String> {
+/// Find the indexed LoadedLLM records corresponding to an archived model's original paths,
+/// paired with the archive's expected SHA-256 for content verification prior to deletion.
+pub fn find_existing_originals(
+    library: &Library,
+    model_id: &str,
+) -> Result<(String, Vec<(Record, String)>), String> {
     let store = open_store(library)?;
     let manifest = store.load_manifest(model_id).map_err(|e| e.to_string())?;
     if !manifest.verified_sha256 {
         return Err("Refusing to delete originals: archive is not SHA-256 verified.".into());
     }
     let catalog_files = library.inner.lock().unwrap().catalog.files.clone();
+    let mut seen = std::collections::HashSet::new();
     let mut matched = Vec::new();
     for f in &manifest.files {
+        if f.original_path.trim().is_empty() {
+            continue;
+        }
         let want = display_path(&f.original_path);
-        if let Some(rec) = catalog_files
-            .values()
-            .find(|r| display_path(&r.path).eq_ignore_ascii_case(&want))
-        {
-            matched.push(rec.clone());
+        if let Some(rec) = catalog_files.values().find(|r| {
+            r.size == f.byte_len && display_path(&r.path).eq_ignore_ascii_case(&want)
+        }) {
+            if seen.insert(rec.path.clone()) {
+                matched.push((rec.clone(), f.sha256.to_ascii_lowercase()));
+            }
         }
     }
     Ok((manifest.title, matched))
 }
 
-/// Safely delete verified original files via LoadedLLM's hardened `secure_fs`.
-pub fn delete_originals_checked(library: &Arc<Library>, records: &[Record]) -> Result<u64, String> {
+/// Safely delete verified original files via LoadedLLM's hardened `secure_fs`, verifying exact
+/// SHA-256 content match on every exclusive handle before deleting any file.
+pub fn delete_originals_checked(
+    library: &Arc<Library>,
+    records: &[(Record, String)],
+) -> Result<u64, String> {
     let mut handles = Vec::with_capacity(records.len());
     let mut total_freed = 0u64;
-    for rec in records {
-        let (dir, file) = scanner::checked_file(rec, FileAccess::Delete)
+    for (rec, expected_sha256) in records {
+        let (dir, mut file) = scanner::checked_file(rec, FileAccess::Delete)
             .map_err(|e| format!("{}: {e}", rec.filename))?;
+        let actual_sha = scanner::sha256(&mut file)
+            .map_err(|e| format!("{}: failed to verify SHA-256 before deletion: {e}", rec.filename))?;
+        if !actual_sha.eq_ignore_ascii_case(expected_sha256) {
+            return Err(format!(
+                "Refusing to delete '{}': file contents differ from the archived SHA-256.",
+                rec.filename
+            ));
+        }
+        let verified_name = Path::new(&rec.path)
+            .file_name()
+            .ok_or_else(|| format!("Invalid path for '{}'.", rec.filename))?
+            .to_os_string();
         total_freed = total_freed.saturating_add(rec.size);
-        handles.push((rec.clone(), dir, file));
+        handles.push((rec.clone(), verified_name, dir, file));
     }
 
     library.edit(|cat| {
-        for (rec, dir, file) in handles {
+        // Verify every handle's catalog metadata BEFORE deleting the first file
+        for (rec, _, _, _) in &handles {
             let still_ok = cat.files.get(&rec.path).is_some_and(|latest| {
                 latest.file_id == rec.file_id
                     && latest.root_id == rec.root_id
@@ -435,7 +492,9 @@ pub fn delete_originals_checked(library: &Arc<Library>, records: &[Record]) -> R
             if !still_ok {
                 return Err(format!("'{}' changed before deletion.", rec.filename));
             }
-            dir.delete_file(&file, std::ffi::OsStr::new(&rec.filename))
+        }
+        for (rec, verified_name, dir, file) in handles {
+            dir.delete_file(&file, &verified_name)
                 .map_err(|e| format!("{}: {e}", rec.filename))?;
             drop(file);
             cat.files.remove(&rec.path);

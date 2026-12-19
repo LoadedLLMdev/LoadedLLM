@@ -1,0 +1,39 @@
+// Package committed source only. Never include the working tree, build products or CI secrets.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+
+const cwd = fileURLToPath(new URL('../',import.meta.url));
+const git = (...args) => execFileSync('git', args, {cwd,encoding:'utf8'});
+const json = path => JSON.parse(git('show', 'HEAD:' + path));
+const {version} = json('src-tauri/tauri.conf.json');
+assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+if (process.env.GITHUB_REF_TYPE === 'tag') assert.equal(process.env.GITHUB_REF_NAME, 'v'+version);
+assert.equal(json('package.json').version, version);
+assert.equal(json('package-lock.json').packages[''].version, version);
+for (const path of ['src-tauri/Cargo.toml','src-tauri/Cargo.lock']) {
+  assert.ok(git('show','HEAD:'+path).replaceAll('\r','').includes('name = "loadedllm"\nversion = "'+version+'"'));
+}
+const files = ['LICENSE','README.md','package.json','package-lock.json','index.html',
+  'tsconfig.json','vite.config.mjs','preview/build.mjs','preview/sample.js',
+  'llma/Cargo.lock','llma/Cargo.toml','src-tauri/Cargo.toml','src-tauri/Cargo.lock',
+  'src-tauri/build.rs','src-tauri/tauri.conf.json','src-tauri/tauri.macos.conf.json',
+  'scripts/build-source.mjs'];
+const dirs = ['src','src-tauri/src','llma/src','src-tauri/icons','src-tauri/capabilities'];
+const entries = git('ls-tree','-r','-z','HEAD','--',...files,...dirs).split('\0').filter(Boolean);
+const paths = entries.map(line => {
+  const [mode,path] = line.split('\t');
+  assert.match(mode,/^100(644|755) blob /);
+  assert.match(path,/^[a-zA-Z0-9_.\/-]+$/);
+  assert.ok(files.includes(path) || /\.(rs|tsx?|css|json|txt|webp|ico|icns|png)$/.test(path),path);
+  return path;
+});
+for (const path of files) assert.ok(paths.includes(path),path);
+const file = 'LoadedLLM-v'+version+'-source.zip';
+git('archive','--format=zip','--output='+resolve(file),'HEAD','--',...paths);
+const digest = createHash('sha256').update(readFileSync(file)).digest('hex');
+writeFileSync('SHA256SUMS.txt', digest+'  '+file+'\n');
+console.log(digest, file);

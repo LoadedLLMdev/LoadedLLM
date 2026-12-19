@@ -4,7 +4,7 @@ LoadedLLM is an MIT-licensed library for locally downloaded AI models on Windows
 
 ## Get started
 
-1. Download the [release](https://github.com/LoadedLLMdev/LoadedLLM/releases) for your computer. On macOS, drag LoadedLLM from the DMG into Applications. On Windows 10 or 11, run the setup EXE with WebView2 installed.
+1. [Give the prompt below to your coding agent](#agent-prompt) or [build the source ZIP yourself](#build-from-source). New public releases use a versioned ZIP. Older releases may still list installers.
 2. Use the folder-plus button beside **Library** or choose **Settings → Add folder**. Select one or more model folders on any mounted drive.
 3. Search with **Ctrl+K**, switch between grid and list views, or open a model to inspect its variants, metadata, and local files.
 
@@ -17,16 +17,17 @@ LoadedLLM retrieves the file size and digest from the pinned revision before eac
 ### Build and open
 
 ```text
-Clone https://github.com/LoadedLLMdev/LoadedLLM into a new folder on my computer.
+Find the latest stable release at https://github.com/LoadedLLMdev/LoadedLLM/releases/latest.
+Download the attached LoadedLLM-v<version>-source.zip and SHA256SUMS.txt.
+Verify the ZIP's SHA-256 before extracting to a new folder. Stop if either asset is
+missing or the hash differs. Use the named asset, not the automatic GitHub archive.
 Check the Windows or macOS prerequisites and ask before installing anything missing.
 Review the build scripts and installation hooks first. Stop and tell me if anything
 looks suspicious or a security tool raises a warning. Keep security protections on.
 
-Build a native release using the locked dependencies. Run npm ci, then use
-the command for my platform.
-
-Windows    npm run tauri -- build --no-bundle -- --locked
-macOS      npm run tauri -- build --bundles app -- --locked
+Run node scripts/build-source.mjs from the extracted folder.
+Copy the resulting loadedllm.exe or LoadedLLM.app to a writable per-user app
+folder. Keep the development tools installed for future updates.
 
 Open the resulting EXE or .app and tell me where it is.
 ```
@@ -36,7 +37,10 @@ Open the resulting EXE or .app and tell me where it is.
 Optional review for increased safety. Recommended and takes more time/usage.
 
 ```text
-Clone https://github.com/LoadedLLMdev/LoadedLLM into a new folder on my computer.
+Find the latest stable release at https://github.com/LoadedLLMdev/LoadedLLM/releases/latest.
+Download the attached LoadedLLM-v<version>-source.zip and SHA256SUMS.txt.
+Verify the ZIP's SHA-256 before extracting to a new folder. Stop if either asset is
+missing or the hash differs. Use the named asset, not the automatic GitHub archive.
 Before running project code or installing dependencies, review the source, build
 scripts, install hooks, bundled binaries, lockfiles and known dependency vulnerabilities.
 Check for unexpected downloads, network traffic, credential or personal file access,
@@ -49,11 +53,9 @@ If you cannot complete the review, explain the gaps and wait for my decision.
 Distinguish confirmed findings from suspicions. A clean review cannot prove safety.
 
 If the review finds no serious concerns, check the prerequisites for my platform
-and ask before installing missing tools. Build the reviewed commit. Run npm ci, then use
-the command for my platform.
-
-Windows    npm run tauri -- build --no-bundle -- --locked
-macOS      npm run tauri -- build --bundles app -- --locked
+and ask before installing missing tools. Run node scripts/build-source.mjs from the extracted folder.
+Copy the resulting loadedllm.exe or LoadedLLM.app to a writable per-user app
+folder. Keep the development tools installed for future updates.
 
 Scan the result with available security tools. Keep security protections on.
 If a check fails, is unavailable or raises a warning, stop and tell me.
@@ -62,7 +64,9 @@ Otherwise open the app and summarize what you checked and where the app is.
 
 ## App updates
 
-Install 0.1.9 or later once using the installer. In **Settings → App updates**, select **Check for updates**. When a new version is available, finish active jobs or pause downloads and choose **Install & restart**. Starting in 0.1.10, LoadedLLM checks GitHub on launch and every 24 hours unless you disable automatic checks or use offline mode. Choose Later to mute that version for 24 hours. Updates always require your approval. The app verifies the downloaded package and its signed version before installing. Updater signatures are separate from Apple notarization and Windows publisher signatures.
+Open **Settings → App updates → Check for updates**. Public builds check on launch and every 24 hours while online unless disabled. Choose **Build & Restart** to download the versioned ZIP, verify its signature and signed version, and compile locally. This runs release build scripts and downloads locked dependencies. Allow several minutes, free disk space and an internet connection. Keep the app open. The app stages the new build beside the installed copy and keeps the previous version as a backup.
+
+Clients from the old binary release channel need a one-time source installation. Private beta testers keep using the separate signed binary feed. Signing a source ZIP does not provide Apple notarization or a Windows publisher certificate.
 
 ## Indexing and privacy
 
@@ -75,32 +79,30 @@ Install 0.1.9 or later once using the installer. In **Settings → App updates**
 
 ## Build from source
 
-Use Node.js 22.12 or later, stable Rust with the Windows MSVC target, Visual Studio Build Tools with Desktop C++ and a Windows SDK, and the WebView2 Runtime.
+Install Node.js 22.13+ with npm and stable Rust. Windows x64 also needs MSVC Desktop C++ Build Tools, the Windows SDK and WebView2. Apple Silicon Macs need Xcode Command Line Tools. Keep Node and Cargo on your app's PATH. On macOS, the updater also checks standard Homebrew and rustup paths.
 
-```powershell
-npm ci
-npm run tauri dev
-npm run tauri build -- --no-bundle
-```
+From [the latest stable release](https://github.com/LoadedLLMdev/LoadedLLM/releases/latest), download **LoadedLLM-vVERSION-source.zip** and **SHA256SUMS.txt**. Check the ZIP with `Get-FileHash` on Windows or `shasum -a 256` on Mac. If the named asset is missing, the source release is not available yet. GitHub counts downloads of the named asset, including repeat downloads and updates. The count does not measure unique installs.
 
-The executable is built at `src-tauri\target\release\loadedllm.exe`. Use `npm run tauri build` to also create an NSIS installer. These local builds are unsigned.
+Extract it and run `node scripts/build-source.mjs` from the extracted folder. Copy the result out of the build directory before opening it.
 
-```powershell
-npm run build
-cargo check --release --tests --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
-```
+- Windows — copy `src-tauri/target/release/loadedllm.exe` to a dedicated writable folder such as `%LOCALAPPDATA%\Programs\LoadedLLM`.
+- macOS — copy `src-tauri/target/release/bundle/macos/LoadedLLM.app` to `~/Applications`.
+
+For development, use `npm ci` followed by `npm run tauri dev`. Development builds cannot replace themselves.
 
 References for supported formats and repository metadata are available in the [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md), [SafeTensors documentation](https://huggingface.co/docs/safetensors/index), and [Hugging Face Hub API](https://huggingface.co/docs/hub/api).
 
 ## Publishing updates
 
-Keep the private signing key and a secure backup outside Git. Increment the version in both Tauri and package manifests and lockfiles. Push the matching `vX.Y.Z` tag. Review the GitHub release job and test the installers. On the signing machine, use PowerShell 7.4 or later at the repository root and supply the two SHA-256 values from the trusted build log.
+Keep the stable private signing key and a secure backup outside Git. Bump the version in Tauri, package manifests and lockfiles. Only push a matching `vX.Y.Z` tag when ready for public distribution. CI checks both native builds before attaching the source ZIP and checksum to a GitHub release. Review the release and test it before offering it in the app.
+
+On the signing machine, use PowerShell 7.4 or later at the tagged commit. Use the ZIP digest printed by the trusted release job.
 
 ```powershell
-./scripts/publish-update.ps1 -MacSha256 <app.tar.gz digest> -WindowsSha256 <setup.exe digest> -Publish
+./scripts/publish-update.ps1 -SourceSha256 <zip-digest> -Publish
 ```
 
-Omit `-Publish` to prepare the manifest locally. The script signs the verified packages with the key in `%LOCALAPPDATA%\LoadedLLM-ReleaseKeys` and publishes only `latest.json` on the `updates` branch. Publishing makes this version available to everyone who checks for updates.
+Omit `-Publish` to prepare the signed manifest locally. Publishing updates `source.json` on the `updates` branch and leaves the legacy feed intact.
 
 ## Model logos
 

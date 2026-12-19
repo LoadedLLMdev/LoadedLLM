@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Box, CalendarDays, Archive, FileBox, FolderOpen, CircleHelp, Cpu, Database, FolderPlus, Layers3, ScanSearch, Sparkles } from 'lucide-react';
+import { Box, CalendarDays, Archive, FileBox, FolderOpen, CircleHelp, Cpu, Database, FolderPlus, Layers3, ScanSearch } from 'lucide-react';
 import { ChoiceMenu } from './sort-menu';
 import { ModelLogo } from './model-logo';
 import { bytes, count, parameterLabel, term, text, type Model } from './types';
@@ -64,6 +64,10 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
   const displaySize = bytes(model.variants.length > 1 ? variant.size : model.size);
   const localQuant = model.profile.facts.organization === 'Personal' || /^Quantized locally/i.test(model.profile.notes || '');
   const org = model.creator || model.facts.organization || 'Unknown publisher';
+  const credit = localQuant ? <>
+    {org !== 'Personal' && org !== 'Unknown publisher' && <span className="quant-publisher">{org}</span>}
+    <span className="quant-credit">Quantized by you</span>
+  </> : org;
   const canQuantize = model.files.some(file => file.format === 'GGUF');
   const precision = model.variants.length === 1 ? text(model.facts.quantization) :
     <ChoiceMenu label={`Variant for ${model.title}`} value={variant.id} onChange={setVariantId}
@@ -81,7 +85,7 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
   return <article className={`${list ? 'model-row' : 'model-card'} inline-tile ${selected ? 'model-selected' : ''}`}>
     {list ? <>
       <div className="row-title"><span className="row-art"><ModelLogo model={model}/></span>
-        <div><strong>{model.title}</strong><span>{org} · {variant.format}</span></div>
+        <div><strong>{model.title}</strong><span className={localQuant ? 'quant-byline' : undefined}>{credit} · {variant.format}</span></div>
       </div>
       <div className="row-field">{parameterLabel(model.facts)}</div>
       <div className="row-field">{precision}</div>
@@ -92,11 +96,10 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
     </> : <>
       <div className="card-banner">
         <ModelLogo model={model}/>
-        {localQuant && <span className="card-local-badge" title="Quantized locally with LoadedLLM"><Sparkles size={12}/> Your quant</span>}
       </div>
       <div className="card-body">
         <h3>{model.title}</h3>
-        <span className="card-org">{org}</span>
+        <span className={localQuant ? 'card-org quant-byline' : 'card-org'}>{credit}</span>
         {actions}
       </div>
       <div className="card-footer"><div className="card-stats">

@@ -24,7 +24,9 @@ function fixture() {
     files[1].size = 139681843;
     const repo = {id:qwen, facts:{organization:'AtomicChat', parameters:35000000000, parameterNote:'35B core, 3B active', inputs:'Text, images', outputs:'Text', capabilities:['image-text-to-text','vision']}, related:[{name:'model.gguf', size:2030}]};
     const inklingRepo = {id:inkling, facts:{organization:'unsloth',parameters:26070390272}};
-    const catalog = {revision:1, roots:[{path:root},{path:'D:\\LLMs'}], files, profiles:{}, remote:{liquid:{id:liquid, facts:{}}, tokenizer:{id:liquid, facts:{}}, qwen:repo,
+    const catalog = {revision:1, roots:[{path:root},{path:'D:\\LLMs'}], files,
+      profiles:{inkling:{favorite:false, tags:[], collections:[], facts:{organization:'Personal'}, notes:'Quantized locally (Q3_K_M) with LoadedLLM.'}},
+      remote:{liquid:{id:liquid, facts:{}}, tokenizer:{id:liquid, facts:{}}, qwen:repo,
       inkling:inklingRepo, 'inkling-projector':inklingRepo, 'inkling-drafter':inklingRepo}, collections:[], offline:false, autoLookup:false, scanning:false, drives:{'D:':{total:2001111162880,free:1693967581184}}};
     const job = (id,repo,name,state,gb,done,rate=0) => ({id,root,repo,state,file:{name,size:Math.round(gb*2**30)},
       received:Math.round(done*2**30),total:Math.round(gb*2**30),speed:rate*2**20});

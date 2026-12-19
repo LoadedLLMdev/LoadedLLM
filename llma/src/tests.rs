@@ -656,3 +656,117 @@ fn gguf_recipe_extractor_collapses_layer_overrides_compactly() {
         .iter()
         .any(|(re, ty)| re == r"^per_layer_token_embd\.weight$" && ty == "iq4_nl"));
 }
+
+#[test]
+fn pack_index_missing_and_corrupt_fail_closed_preserving_packfiles() {
+    let tmp = TempDir::new("pack-index-fail-closed");
+    let store_dir = tmp.0.join("store");
+    let store = PackStore::open(&store_dir).unwrap();
+
+    // 1. Corrupt pack_index.json must fail closed even on an empty store
+    let index_path = store_dir.join("pack_index.json");
+    fs::write(&index_path, b"{not valid json").unwrap();
+    assert!(store.summary().is_err());
+    assert!(store.gc().is_err());
+    fs::remove_file(&index_path).unwrap();
+
+    // 2. Archive a real model so packs/*.llmp and a committed manifest exist
+    let t1 = realistic_bf16(65_536, 71);
+    let model_path = tmp.0.join("model.safetensors");
+    write_safetensors(&model_path, &[("w.weight", "BF16", &t1)]);
+    let input = collect_input_from_path(&model_path, Some("m-fail-closed"), Some("Model")).unwrap();
+    let stats = store
+        .archive_model(&input, CompressionMode::Balanced, None, |_| {})
+        .unwrap();
+    assert!(stats.verified_sha256);
+
+    let count_packs = || -> usize {
+        fs::read_dir(store_dir.join("packs"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("llmp"))
+            .count()
+    };
+    let packs_before = count_packs();
+    assert!(packs_before >= 1);
+
+    // 3. Delete pack_index.json while manifest + packfiles exist: summary, gc, and restore must fail closed
+    //    and gc() MUST NOT delete any .llmp packfile!
+    fs::remove_file(&index_path).unwrap();
+    assert!(store.summary().is_err());
+    assert!(store.gc().is_err());
+    assert_eq!(count_packs(), packs_before);
+    assert!(store
+        .restore_model("m-fail-closed", tmp.0.join("restore"), false, None, |_| {})
+        .is_err());
+}
+
+#[test]
+fn concurrent_archive_and_summary_stress_across_multiple_models() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    let tmp = TempDir::new("concurrent-stress");
+    let store_dir = tmp.0.join("store");
+    let store = PackStore::open(&store_dir).unwrap();
+
+    let done = Arc::new(AtomicBool::new(false));
+    let mut pollers = Vec::new();
+    for _ in 0..4 {
+        let done_bg = Arc::clone(&done);
+        let dir_bg = store_dir.clone();
+        pollers.push(thread::spawn(move || {
+            let mut polls = 0u64;
+            while !done_bg.load(Ordering::Relaxed) {
+                let s = PackStore::open(&dir_bg).unwrap();
+                let summary = s.summary().unwrap();
+                assert!(summary.model_count <= 4);
+                polls += 1;
+            }
+            polls
+        }));
+    }
+
+    for i in 0..4u64 {
+        let t1 = realistic_bf16(65_536, 100 + i * 2);
+        let t2 = realistic_bf16(65_536, 101 + i * 2);
+        let p = tmp.0.join(format!("m{i}.safetensors"));
+        write_safetensors(&p, &[("a.weight", "BF16", &t1), ("b.weight", "BF16", &t2)]);
+        let input =
+            collect_input_from_path(&p, Some(&format!("stress-{i}")), Some(&format!("Stress {i}")))
+                .unwrap();
+        let stats = store
+            .archive_model(&input, CompressionMode::Balanced, None, |_| {})
+            .unwrap();
+        assert!(stats.verified_sha256);
+    }
+
+    done.store(true, Ordering::Relaxed);
+    let total_polls: u64 = pollers.into_iter().map(|h| h.join().unwrap()).sum();
+    assert!(total_polls > 0);
+    assert_eq!(store.summary().unwrap().model_count, 4);
+}
+
+#[test]
+fn cancelled_archive_during_pipeline_does_not_deadlock_on_gc() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new("cancel-no-deadlock");
+    let store_dir = tmp.0.join("store");
+    let store = PackStore::open(&store_dir).unwrap();
+
+    let t1 = realistic_bf16(65_536, 201);
+    let p = tmp.0.join("cancel.safetensors");
+    write_safetensors(&p, &[("a.weight", "BF16", &t1)]);
+    let input = collect_input_from_path(&p, Some("cancel-m"), Some("Cancel")).unwrap();
+
+    // Pre-set cancel flag so pipeline aborts immediately and triggers gc_unlocked()
+    let cancel = Arc::new(AtomicBool::new(true));
+    let res = store.archive_model(&input, CompressionMode::Balanced, Some(&cancel), |_| {});
+    assert!(res.is_err());
+    // Store lock must be released and store remains healthy
+    assert_eq!(store.summary().unwrap().model_count, 0);
+    assert!(store.gc().is_ok());
+}

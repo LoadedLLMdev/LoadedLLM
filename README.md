@@ -1,27 +1,50 @@
+<div align="center">
+
+<img src="src-tauri/icons/icon.png" width="88" alt="">
+
 # LoadedLLM
 
-LoadedLLM is an MIT-licensed library for locally downloaded AI models on Windows x64 and Apple Silicon Macs. It indexes GGUF, SafeTensors, and ONNX models in place and stores the library in SQLite.
+**Keep the original weights. Make your own quants.**
 
-## Get started
+A desktop library for local AI models on Windows x64 and Apple Silicon Macs.
 
-1. [Give the prompt below to your coding agent](#agent-prompt) or [build the source ZIP yourself](#build-from-source). Public releases use a versioned source ZIP. Legacy installers have been retired.
-2. On first launch, select **Choose folder**. To add more folders later, use **Settings → Add folder**. Select one or more model folders on any mounted drive.
-3. Search with **Ctrl+K**, switch between grid and list views, or open a model to inspect its variants, metadata, and local files.
+[Install with an agent](#install-with-an-agent) · [Storage results](#storage-results) · [Using LoadedLLM](#using-loadedllm) · [Privacy](#privacy) · [MIT license](LICENSE)
 
-Open **Discover** to choose files from a public Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.
+</div>
 
-LoadedLLM retrieves the file size and digest from the pinned revision before each transfer. It checks the published SHA-256 for large files and accepts a published Git blob ID for files up to 32 MiB. A transfer can use up to 256 GiB per file and reserves free space on the destination drive. Partial files from version 0.1.0 stay untouched. Resuming one of those transfers starts fresh in a new staging file.
+---
 
-## Agent Prompt
+If you only keep a Q4, you can't recover the original BF16 weights from it. LoadedLLM lets you archive the originals, restore them bit for bit, and make a different quant later without downloading the model again.
+
+## Storage results
+
+| Model | Original | Archived | Space saved |
+| :--- | ---: | ---: | ---: |
+| Inkling 2 Mini | 49.3 GB | 23.3 GB | **52.7%** |
+| LFM3 Omni 2B | 4.48 GB | 2.88 GB | **35.6%** |
+
+These are individual developer tests. Sizes are rounded. Savings depend on the weights and what’s already in your archive. Related models can share identical chunks, so adding a variant can cost less space than archiving it alone.
+
+**Compression saves disk space.** Restore the model to use the original files. Quantization creates a separate, lower-precision copy for inference.
+
+<a id="agent-prompt"></a>
+
+## Install with an agent
+
+Public builds are compiled on your machine. Give the prompt below to a coding agent with terminal access. It will check the [release assets](https://github.com/LoadedLLMdev/LoadedLLM/releases), ask before installing missing tools, and build the app locally.
+
+> **Release availability**  
+> Installation requires a stable release with a named source ZIP and matching checksum. If you see only prereleases or automatic GitHub archives, the public build is not ready yet.
 
 ### Build and open
 
 ```text
-Find the latest stable release at https://github.com/LoadedLLMdev/LoadedLLM/releases/latest.
+Find the latest stable release of https://github.com/LoadedLLMdev/LoadedLLM.
+If none exists, stop and tell me. Do not substitute a prerelease or the main branch.
 Download the attached LoadedLLM-v<version>-source.zip and SHA256SUMS.txt.
 Verify the ZIP's SHA-256 before extracting to a new folder. Stop if either asset is
 missing or the hash differs. Use the named asset, not the automatic GitHub archive.
-Check the Windows or macOS prerequisites and ask before installing anything missing.
+Check the platform requirements in the README and ask before installing anything missing.
 Review the build scripts and installation hooks first. Stop and tell me if anything
 looks suspicious or a security tool raises a warning. Keep security protections on.
 
@@ -29,15 +52,17 @@ Run node scripts/build-source.mjs from the extracted folder.
 Copy the resulting loadedllm.exe or LoadedLLM.app to a writable per-user app
 folder. Keep the development tools installed for future updates.
 
-Open the resulting EXE or .app and tell me where it is.
+Open the locally built app and tell me where it is.
 ```
 
-### Review security first
+<details>
+<summary><strong>Review security first</strong> · Optional alternative prompt</summary>
 
-Optional review for increased safety. Recommended and takes more time/usage.
+Use this instead of the standard prompt for a deeper review before any project code runs. It takes more time. A matching checksum alone cannot establish that the code is safe.
 
 ```text
-Find the latest stable release at https://github.com/LoadedLLMdev/LoadedLLM/releases/latest.
+Find the latest stable release of https://github.com/LoadedLLMdev/LoadedLLM.
+If none exists, stop and tell me. Do not substitute a prerelease or the main branch.
 Download the attached LoadedLLM-v<version>-source.zip and SHA256SUMS.txt.
 Verify the ZIP's SHA-256 before extracting to a new folder. Stop if either asset is
 missing or the hash differs. Use the named asset, not the automatic GitHub archive.
@@ -62,37 +87,79 @@ If a check fails, is unavailable or raises a warning, stop and tell me.
 Otherwise open the app and summarize what you checked and where the app is.
 ```
 
+</details>
+
+<a id="build-from-source"></a>
+
+<details>
+<summary><strong>Build requirements and install locations</strong></summary>
+
+| Platform | Requirements | Suggested destination |
+| :--- | :--- | :--- |
+| Windows x64 | MSVC Desktop C++ Build Tools, Windows SDK, WebView2 | `%LOCALAPPDATA%\Programs\LoadedLLM` |
+| Apple Silicon Mac | Xcode Command Line Tools | `~/Applications` |
+
+Both platforms need Node.js 22.13+ with npm and stable Rust. Keep Node and Cargo on the app's PATH for updates. On macOS, the updater also checks standard Homebrew and rustup paths.
+
+</details>
+
+## Using LoadedLLM
+
+### Find models across drives
+
+Select **Choose folder** on first launch. Add more local folders under **Settings → Add folder**. LoadedLLM indexes GGUF, SafeTensors, and ONNX files in place. Press **Ctrl+K** to search, then open a model to inspect its files, variants, and metadata.
+
+### Archive and restore
+
+1. Choose **Archive** next to a model. Keep the original files while the archive is being built.
+2. Run **Verify**. Before removing your only working copy, test a restore and keep a separate backup of anything irreplaceable.
+3. Choose **Delete originals** to reclaim disk space when you're ready.
+4. Use **Restore** to reconstruct the files in their original folder. Leave enough space for the full model.
+
+### Make a GGUF quant offline
+
+Choose **Quantize** on a supported local or archived GGUF. Install the llama.cpp quantizer once while online. You can then use the built-in presets offline, including `Q4_K_M`. Quantizing an archived model requires space to restore the source and write the output.
+
+### Download from Hugging Face
+
+Open **Discover** to choose files from a public Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.
+
+<details>
+<summary>Download verification and limits</summary>
+
+LoadedLLM retrieves the file size and digest from the pinned revision before each transfer. It checks the published SHA-256 for large files and accepts a published Git blob ID for files up to 32 MiB. A transfer can use up to 256 GiB per file and reserves free space on the destination drive. Partial files from version 0.1.0 stay untouched. Resuming one of those transfers starts fresh in a new staging file.
+
+</details>
+
+## Privacy
+
+- Automatic Hugging Face lookup is off by default, including for existing libraries. If you enable it in Settings, LoadedLLM can send an embedded Hugging Face repository ID or search using a filename or parent folder name. Local file hashes and contents stay on the device.
+- **Settings → Offline mode** pauses new network lookups and transfers. You can manually link a repository or request a download with automatic lookup off. The app caches model cards for offline viewing. Personal notes and tags stay on your machine.
+- Metadata archives include collections, notes, tags, linked repositories, and cached model cards. They can contain local path identifiers. Imports merge into the existing library and never grant access to additional folders. Export uses a fresh filename.
+- On Windows, local app data is stored under `%LOCALAPPDATA%\app.loadedllm.library`.
+
+<details>
+<summary>How local indexing works</summary>
+
+- The background scanner checks registered folders roughly every 12 seconds. Select folders on local drives. The scanner skips junctions, symlinks, and files with multiple hard links, and retains the index for disconnected drives. Common numbered shards and quantization suffixes are grouped within a folder.
+- File headers and nearby `config.json` files supply local metadata. Tensor-element counts appear as approximate parameter counts. Memory estimates cover model weights. Missing fields display **Unknown**.
+
+</details>
+
 ## App updates
 
 Open **Settings → App updates → Check for updates**. Public builds check on launch and every 24 hours while online unless disabled. Choose **Build & Restart** to download the versioned ZIP, verify its signature and signed version, and compile locally. This runs release build scripts and downloads locked dependencies. Allow several minutes, free disk space and an internet connection. Keep the app open. The app stages the new build beside the installed copy and keeps the previous version as a backup.
 
 Clients from the old binary release channel need a one-time source installation. Private beta testers keep using the separate signed binary feed. Signing a source ZIP does not provide Apple notarization or a Windows publisher certificate.
 
-## Indexing and privacy
-
-- The background scanner checks registered folders roughly every 12 seconds. Select folders on local drives. The scanner skips junctions, symlinks, and files with multiple hard links, and retains the index for disconnected drives. Common numbered shards and quantization suffixes are grouped within a folder.
-- File headers and nearby `config.json` files supply local metadata. Tensor-element counts appear as approximate parameter counts. Memory estimates cover model weights. Missing fields display **Unknown**.
-- Automatic Hugging Face lookup is off by default, including for existing libraries. If you enable it in Settings, LoadedLLM can send an embedded Hugging Face repository ID or search using a filename or parent folder name. Local file hashes and contents stay on the device.
-- **Settings → Offline mode** pauses new network lookups and transfers. You can manually link a repository or request a download with automatic lookup off. The app caches model cards for offline viewing. Personal notes and tags stay on your machine.
-- Metadata archives include collections, notes, tags, linked repositories, and cached model cards. They can contain local path identifiers. Imports merge into the existing library and never grant access to additional folders. Export uses a fresh filename.
-- Local app data is stored under `%LOCALAPPDATA%\app.loadedllm.library`.
-
-## Build from source
-
-Install Node.js 22.13+ with npm and stable Rust. Windows x64 also needs MSVC Desktop C++ Build Tools, the Windows SDK and WebView2. Apple Silicon Macs need Xcode Command Line Tools. Keep Node and Cargo on your app's PATH. On macOS, the updater also checks standard Homebrew and rustup paths.
-
-From [the latest stable release](https://github.com/LoadedLLMdev/LoadedLLM/releases/latest), download **LoadedLLM-vVERSION-source.zip** and **SHA256SUMS.txt**. Check the ZIP with `Get-FileHash` on Windows or `shasum -a 256` on Mac. If the named asset is missing, the source release is not available yet. GitHub counts downloads of the named asset, including repeat downloads and updates. The count does not measure unique installs.
-
-Extract it and run `node scripts/build-source.mjs` from the extracted folder. Copy the result out of the build directory before opening it.
-
-- Windows — copy `src-tauri/target/release/loadedllm.exe` to a dedicated writable folder such as `%LOCALAPPDATA%\Programs\LoadedLLM`.
-- macOS — copy `src-tauri/target/release/bundle/macos/LoadedLLM.app` to `~/Applications`.
+<details>
+<summary>Development and release notes</summary>
 
 For development, use `npm ci` followed by `npm run tauri dev`. Development builds cannot replace themselves.
 
 References for supported formats and repository metadata are available in the [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md), [SafeTensors documentation](https://huggingface.co/docs/safetensors/index), and [Hugging Face Hub API](https://huggingface.co/docs/hub/api).
 
-## Publishing updates
+### Publishing updates
 
 Keep the stable private signing key and a secure backup outside Git. Bump the version in Tauri, package manifests and lockfiles. Only push a matching `vX.Y.Z` tag when ready for public distribution. CI checks both native builds before attaching the source ZIP and checksum to a GitHub release. Review the release and test it before offering it in the app.
 
@@ -104,6 +171,12 @@ On the signing machine, use PowerShell 7.4 or later at the tagged commit. Use th
 
 Omit `-Publish` to prepare the signed manifest locally. Publishing updates `source.json` on the `updates` branch and leaves the legacy feed intact.
 
-## Model logos
+GitHub counts downloads of the named source ZIP, including repeat downloads and updates. These counts do not measure unique installs.
+
+</details>
+
+## License and credits
+
+LoadedLLM is available under the [MIT license](LICENSE).
 
 Model cards match common model families and publishers to bundled artwork from [Lobe Icons](https://github.com/lobehub/lobe-icons), with a [copy of its MIT license](src/assets/logos/LOBE-LICENSE.txt). The Bonsai and Inkling cards use the official [Prism ML](https://huggingface.co/prism-ml) and [Thinking Machines Lab](https://huggingface.co/thinkingmachines) profile marks. Brand marks belong to their respective owners. The app displays these assets offline.

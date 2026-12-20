@@ -38,6 +38,7 @@ function fixture() {
       job('6',med,'model.gguf','complete',14.9,14.9)];
     const fresh = location.hash === '#welcome' || document.documentElement.hasAttribute('data-welcome');
     if (fresh) {
+      localStorage.removeItem('setupComplete');
       catalog.roots = [];
       catalog.files = [];
       jobs = [];

@@ -75,12 +75,12 @@ export function ModelTile({ model, list, selected, onFiles, onArchive, onQuantiz
         id: item.id, label: text(item.quantization), detail: item.format, size: bytes(item.size)
       }))}/>;
   const actions = <div className="inline-actions" role="group" aria-label={`Actions for ${model.title}`}>
-    <button aria-label="Open file location" onClick={() => onReveal(variant.files[0].path)}>
+    <button title="Open file location" aria-label="Open file location" onClick={() => onReveal(variant.files[0].path)}>
       <FolderOpen size={16}/><span>Path</span>
     </button>
-    <button aria-label="Archive" onClick={onArchive}><Archive size={15}/><span>Archive</span></button>
-    {canQuantize && onQuantize && <button aria-label="Quantize" onClick={onQuantize}><Cpu size={15}/><span>Quantize</span></button>}
-    <button aria-label="Files" onClick={onFiles}><FileBox size={15}/><span>Files</span></button>
+    <button title="Compress without quality loss" aria-label="Archive" onClick={onArchive}><Archive size={15}/><span>Archive</span></button>
+    {canQuantize && onQuantize && <button title="Create a lower-precision copy" aria-label="Quantize" onClick={onQuantize}><Cpu size={15}/><span>Quantize</span></button>}
+    <button title="Manage model files" aria-label="Files" onClick={onFiles}><FileBox size={15}/><span>Files</span></button>
   </div>;
   return <article className={`${list ? 'model-row' : 'model-card'} inline-tile ${selected ? 'model-selected' : ''}`}>
     {list ? <>

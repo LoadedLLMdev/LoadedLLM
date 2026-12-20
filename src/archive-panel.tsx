@@ -166,6 +166,7 @@ export function ArchivePickerModal({
 }
 
 export function ArchiveView({
+  onAdd,
   overview,
   indexedFiles,
   models,
@@ -175,6 +176,7 @@ export function ArchiveView({
   report,
 }: {
   overview?: ArchiveOverview;
+  onAdd: () => void;
   indexedFiles: LocalFile[];
   models: Model[];
   onOpenPicker: (id?: string) => void;
@@ -310,7 +312,8 @@ export function ArchiveView({
   const running = job?.state === 'running';
   const populated = summary.models.length > 0;
   const operation = job?.kind === 'restore' ? 'Restoring' : job?.kind === 'verify' ? 'Verifying' : 'Archiving';
-  const action = <button className="button primary" disabled={!overview.storePath || running} onClick={() => onOpenPicker()}><Plus size={17}/> Archive models</button>;
+  const action = !models.length ? <button className="button primary" disabled={running} onClick={onAdd}><FolderOpen size={17}/>Add model folder</button>
+    : <button className="button primary" disabled={running} onClick={overview.storePath ? () => onOpenPicker() : pickStoreFolder}><Plus size={17}/>{overview.storePath ? 'Archive models' : 'Choose archive folder'}</button>;
   return <div className="archive-layout">
     <header className="archive-header">
       <h1>Archives</h1>
@@ -332,8 +335,8 @@ export function ArchiveView({
             <div className="archive-measure"><i style={{width: Math.min(100, Math.max(0, summary.savingsPct)) + '%'}}/></div>
             <p>{bytes(summary.totalLogicalBytes)} original · {bytes(summary.totalPhysicalBytes)} in archives</p>
           </> : <>
-            <h2>No archives yet</h2>
-            <p>Compress models without losing quality. Your originals stay in place.</p>
+            <h2>Lossless archives</h2>
+            <p>{!models.length ? 'Add a folder of models to compress them for storage. You can restore the exact files later.' : 'Compress models and restore the exact files later. To reclaim space, verify the archive and then choose Delete originals.'}</p>
             {action}
           </>}
         </div>

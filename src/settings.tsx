@@ -6,6 +6,7 @@ import { bytes, localPath, type Catalog } from './types';
 import './settings.css';
 
 type SettingsProps = {
+  onGuide: () => void;
   updates: ReturnType<typeof useAppUpdates>;
   catalog: Catalog;
   chooseFolders: () => Promise<void>;
@@ -14,7 +15,7 @@ type SettingsProps = {
   report: (message: string, error?: boolean) => void;
 };
 
-export function SettingsPage({updates, catalog, chooseFolders, openFolder, refresh, report}: SettingsProps) {
+export function SettingsPage({updates, catalog, chooseFolders, openFolder, refresh, report, onGuide}: SettingsProps) {
   const [pending, setPending] = useState('');
   const [removing, setRemoving] = useState<string>();
   const [hfToken, setHfToken] = useState('');
@@ -52,7 +53,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
   }
   const scanning = catalog.scanning || pending === 'scan';
   return <div className="prefs">
-    <h1>Settings</h1>
+    <div className="prefs-heading"><h1>Settings</h1><button onClick={onGuide}>Getting started <ChevronRight size={15}/></button></div>
     <section>
       <header><h2>Library folders</h2>
         <div className="pref-actions">
@@ -128,7 +129,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
       <div className="pref-group">
         <div className="pref-row pref-backup">
           <FileJson/>
-          <div><strong>Library metadata</strong><p>Back up notes, tags and saved model info in a JSON file.</p></div>
+          <div><strong>Library metadata</strong><p>Save notes, tags and model info as JSON. Use Archives to back up the model files themselves.</p></div>
           <div className="pref-actions">
             <button disabled={!!pending} onClick={() => run('import_archive')}><ArrowDownToLine size={16}/>Import</button>
             <button disabled={!!pending} onClick={() => run('export_archive')}><ArrowUpFromLine size={16}/>Export</button>

@@ -36,6 +36,12 @@ function fixture() {
       job('4',liquid,'model.safetensors','paused',4.04,1.27),
       job('5',inkling,'Inkling-2-Mini-Q3_K_M.gguf','complete',12.7,12.7),
       job('6',med,'model.gguf','complete',14.9,14.9)];
+    const fresh = location.hash === '#welcome' || document.documentElement.hasAttribute('data-welcome');
+    if (fresh) {
+      catalog.roots = [];
+      catalog.files = [];
+      jobs = [];
+    }
     let lastTick=Date.now();
     function updateTransfers(){
       const now=Date.now();
@@ -52,6 +58,7 @@ function fixture() {
     let archived = [{modelId:'inkling',title:'Inkling-2-Mini',originalBytes:exampleFiles.reduce((n,f)=>n+f.byteLen,0),
       exclusivePhysicalBytes:12200000000,files:exampleFiles,fileCount:exampleFiles.length,
       verifiedSha256:false,sharedWithModels:[],dedupedBytes:0,deltaChunks:0}], task = null;
+    if (fresh) archived = [];
     const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
     function sampleEstimate(args) {
       const models = args.models.map(m => {
@@ -83,7 +90,7 @@ function fixture() {
       }
       const totalLogicalBytes=sum(archived,'originalBytes'),totalPhysicalBytes=sum(archived,'exclusivePhysicalBytes');
       const totalSavedBytes=totalLogicalBytes-totalPhysicalBytes;
-      return {storePath,job:task && {...task},summary:{models:[...archived],modelCount:archived.length,totalLogicalBytes,
+      return {storePath:catalog.roots.length ? storePath : '',job:task && {...task},summary:{models:[...archived],modelCount:archived.length,totalLogicalBytes,
         liveBlobCount:Math.ceil(totalPhysicalBytes/(16*1024*1024)),
         totalPhysicalBytes,totalSavedBytes,savingsPct:100*totalSavedBytes/Math.max(1,totalLogicalBytes)}};
     }
@@ -128,6 +135,20 @@ function fixture() {
         catalog.revision++;
         return;
       }
+      if(name==='choose_folders' && fresh && !catalog.roots.length) {
+        catalog.roots=[{path:root}];
+        catalog.scanning=true;
+        catalog.revision++;
+        setTimeout(()=>{
+          if (catalog.roots.length) catalog.files=files;
+          catalog.scanning=false;
+          catalog.revision++;
+        },2100);
+        return 1;
+      }
+      if(name==='search_hub') return [inkling,qwen,liquid,med].filter(id=>
+        (!args.ggufOnly || id.endsWith('GGUF')) && id.toLowerCase().includes(args.query.toLowerCase())
+      ).map(id=>({id,owner:id.split('/')[0],name:id.split('/')[1],gguf:id.endsWith('GGUF'),tags:[],likes:0,downloads:0}));
       if(['choose_folders','export_archive','import_archive'].includes(name)) throw Error('Preview only. File dialogs are available in the desktop app.');
       if (name === 'transfer_list') { updateTransfers(); return jobs.map(j=>({...j})); }
       if (name === 'transfer_action') {

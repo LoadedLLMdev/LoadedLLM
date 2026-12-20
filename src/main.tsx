@@ -25,6 +25,7 @@ import './download.css';
 import './transfers.css';
 import { Storage } from './storage';
 import { SettingsPage } from './settings';
+import { LibraryStart } from './library-start';
 
 const navigation = [
   { id: 'library', label: 'Library', icon: Layers3 },
@@ -75,7 +76,7 @@ function App() {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('recent');
   const [selected, setSelected] = useState<string>();
-  const [category, setCategory] = useState<Category | ''>('LLMs');
+  const [category, setCategory] = useState<Category | ''>('');
 
   const [downloadRepo, setDownloadRepo] = useState<string | null>(null);
   const [discoverQuery, setDiscoverQuery] = useState('');
@@ -160,7 +161,7 @@ function App() {
     downloads: downloadsActive ? `${downloadsActive} active` : ''
   };
   const folder = page.startsWith('folder:') ? page.slice(7) : '';
-  const libraryPage = !['archives', 'discover', 'downloads', 'storage', 'settings'].includes(page);
+  const libraryPage = page === 'library' || !!folder;
   const title = page === 'library' ? 'Models' : basename(folder);
 
   function navigate(next: string) {
@@ -176,7 +177,12 @@ function App() {
     setBusy('folders');
     try {
       const count = await invoke<number>('choose_folders');
-      if (count) showToast(count === 1 ? 'Library folder added.' : `${count} library folders added.`);
+      if (count) {
+        if (libraryPage || page === 'guide') navigate('library');
+        if (downloadRepo === null && (models.length || !(libraryPage || page === 'guide'))) {
+          showToast(count === 1 ? 'Library folder added.' : `${count} library folders added.`);
+        }
+      }
       await refresh();
     } catch (error) { showToast(String(error), true); }
     finally { setBusy(''); }
@@ -212,7 +218,8 @@ function App() {
   const driveInfo = driveName && catalog.drives?.[driveName];
   const driveRatio = driveInfo && driveInfo.total > 0 ? 100 * (driveInfo.total - driveInfo.free) / driveInfo.total : 0;
 
-  return <div className={`app-shell reference-workspace ${nativeMac ? 'native-mac' : ''} ${compact ? 'sidebar-compact' : ''}`}>
+  const start = page === 'guide' || (page === 'library' && !models.length);
+  return <div className={`app-shell reference-workspace ${!driveName ? 'no-volume' : ''} ${nativeMac ? 'native-mac' : ''} ${compact ? 'sidebar-compact' : ''}`}>
     {nativeMac ? <div aria-hidden="true"/> : <TitleBar/>}
     <div className="app-workspace" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <nav className="sidebar" aria-label="Library navigation">
@@ -230,7 +237,7 @@ function App() {
               <button title={navStatus[id] ? `${label} · ${navStatus[id]}` : label} aria-label={label}
                 aria-description={navStatus[id] || undefined}
                 data-running={(id === 'archives' && archiveRunning) || (id === 'downloads' && downloadsActive > 0) || undefined}
-                className={`nav-link ${page === id ? 'active' : ''}`} aria-current={page === id ? 'page' : undefined}
+                className={`nav-link ${page === id || (folder && id === 'library') ? 'active' : ''}`} aria-current={page === id ? 'page' : undefined}
                 onClick={() => navigate(id)}><Icon size={23} strokeWidth={1.55}/><span>{label}</span>
                 {id === 'settings' && catalog.offline && <i className="offline-indicator" title="Offline mode"/>}
               </button>
@@ -243,11 +250,13 @@ function App() {
 
       <div className="main-shell">
         <main className="content-scroll" ref={contents}>
-          <div className="content">
-            {libraryPage && <header className="page-header library-header"><div className={page === 'library' ? 'sr-only' : undefined}><h1>{title}</h1></div>
+          <div className={start ? 'content start-content' : 'content'}>
+            {start && !connectionError && (connected ? <LibraryStart guide={page === 'guide'} catalog={catalog} busy={busy === 'folders'} downloading={downloadsActive > 0} go={navigate} onAdd={chooseFolders}/>
+              : <div className="loading" role="status"><LoaderCircle size={20} className="spin"/>Loading your library…</div>)}
+            {libraryPage && !start && <header className="page-header library-header"><div className={page === 'library' ? 'sr-only' : undefined}><h1>{title}</h1></div>
               <div className="page-actions">
                 <div className="search"><Search size={19}/><input ref={search} type="search" aria-label="Search models or publishers"
-                  placeholder="Search models or publishers…" value={query} onChange={event => setQuery(event.target.value)}/>
+                  placeholder="Search your library…" value={query} onChange={event => setQuery(event.target.value)}/>
                   {query && <button className="icon-button" aria-label="Clear search" onClick={() => { setQuery(''); search.current?.focus(); }}><X size={15}/></button>}</div>
                   <div className="category-bar" aria-label="Model categories">{categories.map(name =>
                     <button type="button" key={name} className={category === name ? 'active' : ''} aria-pressed={category === name}
@@ -256,7 +265,7 @@ function App() {
               </div>
             </header>}
             {(connectionError || catalogWithError.error) && <Issue>{connectionError || catalogWithError.error}</Issue>}
-            {libraryPage && <>
+            {libraryPage && !start && <>
               <div className="library-toolbar">
                 <span className="library-result-count">
                   {matches.length.toLocaleString()} {matches.length === 1 ? 'model' : 'models'}
@@ -297,14 +306,13 @@ function App() {
                     )}
                     <button className="button secondary" onClick={() => { setQuery(''); setCategory(''); }}>Clear search and category</button>
                   </div>}/>
-                  : !catalog.roots.length && page === 'library' ? <Empty art title="Your model library starts here"
-                    description="Add a folder to index the GGUF, SafeTensors, and ONNX files already on your computer." action={<FolderAction onClick={chooseFolders}/>}/>
                   : catalog.scanning ? <div className="loading"><LoaderCircle size={19} className="spin"/> Scanning library folders…</div>
                   : <Empty title="No model files found" description="This location contains no indexed GGUF, SafeTensors, or ONNX files."
                     action={<FolderAction onClick={chooseFolders}/>}/>
               }
             </>}
             {page === 'archives' && <ArchiveView
+              onAdd={chooseFolders}
               overview={archiveOverview}
               indexedFiles={catalog.files}
               models={models}
@@ -318,19 +326,19 @@ function App() {
               onRefresh={async () => { await refreshArchives(); await refresh(); }}
               report={showToast}
             />}
-            {page === 'discover' && <DiscoverPage offline={catalog.offline} initialQuery={discoverQuery} onSelectRepo={repo => setDownloadRepo(repo)}/>}
-            {page === 'downloads' && <TransferList items={transfers} report={showToast} refresh={refreshTransfers} onNew={() => navigate('discover')}/>}
+            {page === 'discover' && <DiscoverPage offline={catalog.offline} onSettings={()=>navigate('settings')} initialQuery={discoverQuery} onSelectRepo={repo => setDownloadRepo(repo)}/>}
+            {page === 'downloads' && <TransferList offline={catalog.offline} items={transfers} report={showToast} refresh={refreshTransfers} onNew={() => navigate(catalog.offline ? 'settings' : 'discover')}/>}
             {page === 'storage' && <Storage catalog={catalog} models={models} archive={archiveOverview}
               volumes={volumes} volume={driveName} onDrive={setSelectedDrive}
               onAdd={chooseFolders} onArchives={() => navigate('archives')}
               onReveal={path => invoke('reveal_file', {path}).catch(error => showToast(String(error), true))}/>}
-            {page === 'settings' && <SettingsPage updates={updates} catalog={catalog} chooseFolders={chooseFolders} refresh={refresh}
+            {page === 'settings' && <SettingsPage onGuide={()=>navigate('guide')} updates={updates} catalog={catalog} chooseFolders={chooseFolders} refresh={refresh}
               report={showToast} openFolder={path => navigate('folder:' + path)}/>}
           </div>
         </main>
       </div>
     </div>
-    <footer className="storage-status" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
+    {driveName && <footer className="storage-status" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <button className="drive-footer" onClick={() => navigate('storage')} title="Storage usage">
         <span className="drive-label"><HardDrive size={20} strokeWidth={1.55}/><strong>{driveName ? `${driveName} Drive` : 'Storage'}</strong></span>
         <span className="drive-summary">{driveInfo
@@ -338,8 +346,8 @@ function App() {
           : bytes(indexedSize) + ' indexed'} </span>
         <span className="drive-track" aria-hidden="true"><i style={{ width: `${driveRatio || 0}%` }}/></span>
       </button>
-      {catalog.scanning && <span className="scan-status" role="status"><LoaderCircle size={14} className="spin"/> Scanning…</span>}
-    </footer>
+      {catalog.scanning && !start && <span className="scan-status" role="status"><LoaderCircle size={14} className="spin"/> Scanning…</span>}
+    </footer>}
     {activeModel && <ModelFiles key={activeModel.id} model={activeModel} models={models} revision={catalog.revision}
       onClose={closeDetail} onRefresh={refresh} report={showToast}/>}
     {archivePickerInitial !== null && <ArchivePickerModal

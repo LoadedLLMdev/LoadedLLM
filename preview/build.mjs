@@ -24,13 +24,15 @@ async function render() {
     throw new Error('Cannot embed every asset. Keeping the previous offline preview.');
   }
   const sample = await readFile(new URL('./sample.js', import.meta.url), 'utf8');
-  const styleText = String(css.source).replace(/<\/style/gi, '\\3c /style');
+  // HTML parsers normalize Windows line endings before checking inline CSP hashes.
+  const normalize = text => text.replace(/\r\n?/g, '\n');
+  const styleText = normalize(String(css.source)).replace(/<\/style/gi, '\\3c /style');
   const inlineScript = code => code
     .replace(/<!--/g, '<\\!--')
     .replace(/<script/gi, '<\\script')
     .replace(/<\/script/gi, '<\\/script');
-  const sampleText = inlineScript(sample);
-  const appText = inlineScript(script.code);
+  const sampleText = inlineScript(normalize(sample));
+  const appText = inlineScript(normalize(script.code));
   const csp = [
     "default-src 'none'",
     `script-src ${sha256(sampleText)} ${sha256(appText)}`,
@@ -55,6 +57,7 @@ async function render() {
   try {
     await writeFile(temp, html);
     await rename(temp, destination);
+    await writeFile('LoadedLLM-Welcome.html', html.replace('<html lang="en">', '<html lang="en" data-welcome>'));
     console.log('Updated', destination);
   } finally {
     await rm(temp, { force: true });

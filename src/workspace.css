@@ -160,6 +160,11 @@
   .card-stats > span:nth-child(2) { padding-left: 12px; }
 }
 @container (max-width: 850px) {
+  .reference-workspace .search {height:43px;padding-inline:14px;gap:9px}
+  .reference-workspace .search input {font-size:15px}
+  .reference-workspace .search > svg {width:18px;height:18px}
+  .reference-workspace .library-header,.reference-workspace .library-toolbar {margin-bottom:16px}
+  .reference-workspace .category-bar button {min-height:40px;padding-inline:11px}
   .reference-workspace .content { padding-inline: 17px; }
   .reference-workspace .model-grid { gap: 15px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .reference-workspace .library-header .page-actions { gap: 10px; }

@@ -110,7 +110,7 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
   })();
 
   async function queue() {
-    if (queueLock.current || !data || !effectiveSelection.length || catalog.offline) return;
+    if (queueLock.current || !data || !effectiveSelection.length || catalog.offline || !ready) return;
     if (effectiveSelection.length > 100) {
       setError('Select at most 100 files per download batch.');
       return;
@@ -126,8 +126,15 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
   const options = classified?.options || [];
   const picks = quickVersions(options, selectedOption);
   const roots = catalog.roots.filter(f => !f.issue);
+  useEffect(() => {
+    if (!root && roots.length === 1) setRoot(roots[0].path);
+  }, [root, catalog.roots]);
   const ready = roots.some(f => f.path === root);
   const [foldersOpen, setFoldersOpen] = useState(false);
+  const destination = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (foldersOpen) destination.current?.scrollIntoView({block:'start'});
+  }, [foldersOpen]);
   const selectedNames = new Set(effectiveSelection);
   const unknown = data?.related?.some(f => selectedNames.has(f.name) && f.size == null);
   function versionName(o: DownloadOption) {
@@ -170,6 +177,8 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
           <div className={showAllOptions ? 'dl-list' : 'dl-cards'} role="radiogroup" aria-label="Model version">
             {(showAllOptions ? options : picks).map(option)}
           </div>
+          {!showAllOptions && picks.some(o=>o.quant === 'BF16') && picks.some(o=>isQ4(o.quant)) &&
+            <p className="dl-note">Choose BF16 for a full-weight copy or Q4 to use less space and memory.</p>}
           {options.length > 3 && <button className="dl-expand" aria-expanded={showAllOptions} onClick={() => setShowAllOptions(!showAllOptions)}>
             {showAllOptions ? 'Show fewer versions' : 'Compare all ' + options.length + ' versions'}<ChevronDown size={15}/>
           </button>}
@@ -190,10 +199,10 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
           <p className="dl-note">For split models, select every part and any required companion files.</p>
         </>}
       </>}
-      <div className="dl-path">
-        <FolderOpen size={18}/><span>Save to</span><strong>{ready ? localPath(root) : 'No folder selected'}</strong>
-        {!roots.length ? <button onClick={onFolders}>Add folder</button> : (roots.length > 1 || !ready) && <button aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}>{foldersOpen ? 'Done' : 'Change'}</button>}
-      </div>
+      {roots.length > 0 && <div className="dl-path" ref={destination}>
+        <FolderOpen size={18}/><span>Save to</span><strong>{ready ? localPath(root) : 'Choose a folder'}</strong>
+        {ready && roots.length > 1 && <button aria-expanded={foldersOpen} onClick={() => setFoldersOpen(!foldersOpen)}>{foldersOpen ? 'Done' : 'Change'}</button>}
+      </div>}
       {foldersOpen && <div className="dl-list">{roots.map(f => <button className="dl-file" key={f.path} onClick={()=>{ setRoot(f.path); setFoldersOpen(false); }}>
         <FolderOpen size={16}/><span>{localPath(f.path)}</span>{root === f.path && <Check size={16}/>}
       </button>)}</div>}
@@ -201,8 +210,13 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
     </div>
     {data && <footer className="modal-footer">
       <div aria-live="polite"><span>Total download · {effectiveSelection.length} {effectiveSelection.length === 1 ? 'file' : 'files'}</span>
-        <strong>{unknown ? 'Size unknown' : bytes(effectiveBytes)}</strong></div>
-      <button disabled={!effectiveSelection.length || !ready || busy || catalog.offline} onClick={queue}>{busy ? <LoaderCircle className="spin" size={17}/> : <ArrowDownToLine size={17}/>} Download</button>
+        <strong>{unknown ? 'Size unknown' : bytes(effectiveBytes)}</strong>
+        {ready && <span className="dl-destination" title={localPath(root)}>{localPath(root)}</span>}</div>
+      {!ready ? <button disabled={busy || catalog.offline} onClick={()=>{
+        if (!roots.length) onFolders();
+        else { setFoldersOpen(true); destination.current?.scrollIntoView({block:'start'}); }
+      }}><FolderOpen size={17}/>{roots.length ? 'Choose folder' : 'Add save folder'}</button> :
+      <button disabled={!effectiveSelection.length || busy || catalog.offline} onClick={queue}>{busy ? <LoaderCircle className="spin" size={17}/> : <ArrowDownToLine size={17}/>} Download</button>}
     </footer>}
   </Modal>;
 }
@@ -214,7 +228,7 @@ function timeLeft(seconds: number) {
   return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm';
 }
 
-export function TransferList({ items, report, refresh, onNew }: { onNew: () => void; items: Transfer[]; report: (message: string, error?: boolean) => void; refresh: () => void | Promise<void> }) {
+export function TransferList({ items, report, refresh, onNew, offline }: { offline: boolean; onNew: () => void; items: Transfer[]; report: (message: string, error?: boolean) => void; refresh: () => void | Promise<void> }) {
   const [expanded, setExpanded] = useState<string>();
   const [confirmIds, setConfirmIds] = useState<string[]>();
   const [busy, setBusy] = useState(false);
@@ -313,10 +327,10 @@ export function TransferList({ items, report, refresh, onNew }: { onNew: () => v
     </section>;
   }
   return <div className="tx-page">
-    <header><h1>Downloads</h1>{items.length > 0 && <button className="tx-new" onClick={onNew}><Plus size={17}/>New download</button>}</header>
+    <header><h1>Downloads</h1>{items.length > 0 && !offline && <button className="tx-new" onClick={onNew}><Plus size={17}/>New download</button>}</header>
     {!items.length && <div className="tx-empty"><ArrowDownToLine size={32}/><h2>No downloads yet</h2>
-      <p>Choose a model from Hugging Face to save to your library.</p>
-      <button className="tx-new" onClick={onNew}><Plus size={17}/>New download</button></div>}
+      <p>{offline ? 'Turn off Work offline in Settings to download models.' : 'Choose a model in Discover. Track progress here and find the finished model in Library.'}</p>
+      <button className="tx-new" onClick={onNew}>{offline ? 'Open Settings' : 'Browse Hugging Face'}</button></div>}
     {current.map(card)}
     {history.length > 0 && <div className="tx-done">
       <header><h2>Completed</h2><button disabled={busy} onClick={() => void act('remove_transfers', completed, {cancel:false})}>Clear completed</button></header>

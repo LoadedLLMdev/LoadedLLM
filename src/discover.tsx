@@ -36,11 +36,13 @@ function parseExactRepo(input: string): string | null {
 }
 
 export function DiscoverPage({
+  onSettings,
   offline,
   initialQuery = '',
   onSelectRepo,
 }: {
   offline: boolean;
+  onSettings: () => void;
   initialQuery?: string;
   onSelectRepo: (repo: string) => void;
 }) {
@@ -59,6 +61,8 @@ export function DiscoverPage({
 
   const runSearch = useCallback(async (q: string, gguf: boolean, s: string) => {
     if (offline) {
+      reqId.current++;
+      setLoading(false);
       setItems([]);
       setError('');
       return;
@@ -111,7 +115,7 @@ export function DiscoverPage({
       <header className="discover-head">
         <div>
           <h1>Discover</h1>
-          <p>Search Hugging Face by model name or paste a repository to download.</p>
+          <p>Search Hugging Face or paste a repository link. Select a model to compare sizes before downloading.</p>
         </div>
       </header>
 
@@ -162,18 +166,20 @@ export function DiscoverPage({
         <div className="discover-empty">
           <WifiOff size={28}/>
           <strong>Offline mode is enabled</strong>
-          <p>Turn off Offline mode in Settings to browse and download models from Hugging Face.</p>
+            <p>Turn off Work offline in Settings to browse Hugging Face.</p>
+            <button className="button secondary" onClick={onSettings}>Open Settings</button>
         </div>
       ) : (
         <>
-          {error && <Issue>{error}</Issue>}
+          {error ? <div className="discover-empty"><Issue>{error}</Issue>
+            <button className="button secondary" onClick={()=>void runSearch(query, ggufOnly, sort)}>Try again</button></div> : <>
           <div className="discover-meta">
             <span>
               {loading
                 ? 'Searching Hugging Face…'
                 : query.trim()
                   ? `${items.length} ${items.length === 1 ? 'result' : 'results'} for "${query.trim()}"`
-                  : `Trending ${ggufOnly ? 'GGUF ' : ''}models on Hugging Face`}
+                  : `${sort === 'trending' ? 'Trending' : sort === 'downloads' ? 'Most downloaded' : 'Most liked'} ${ggufOnly ? 'GGUF ' : ''}models on Hugging Face`}
             </span>
           </div>
 
@@ -207,7 +213,7 @@ export function DiscoverPage({
                       <div className="discover-stats">
                         <span><ArrowDownToLine size={13}/> {count(item.downloads)}</span>
                         <span><Heart size={13}/> {count(item.likes)}</span>
-                        <span className="discover-cta">Download</span>
+                        <span className="discover-cta">View files</span>
                       </div>
                     </button>
                   </article>
@@ -215,6 +221,7 @@ export function DiscoverPage({
               })}
             </div>
           )}
+        </>}
         </>
       )}
     </div>

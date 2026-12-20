@@ -63,6 +63,9 @@
   .dl-tick {justify-self:end}
 }
 .download-modal .modal-footer {border-radius:0 0 20px 20px}
+.download-modal .modal-footer > div {min-width:0}
+.download-modal .modal-footer button {flex:none}
+.dl-destination {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .download-modal .dl-extra input {appearance:none;position:relative;width:34px;height:20px;border-radius:20px;background:#404043;cursor:pointer;transition:background .16s}
 .download-modal .dl-extra input:checked {background:#ed434b}
 .download-modal .dl-extra input:before {content:"";position:absolute;inset:3px auto auto 3px;width:14px;height:14px;border-radius:50%;background:white;transition:transform .16s}

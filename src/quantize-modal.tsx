@@ -240,7 +240,7 @@ export function QuantizeModal({
         <strong>{target.title}</strong>
         <span>{target.archivedModelId ? 'Archived' : 'Local'} GGUF</span>
       </div>
-      {target.archivedModelId && <p className="quant-note">The archived model will be restored temporarily.</p>}
+      {!job && <p className="quant-note">{target.archivedModelId ? 'We’ll temporarily restore the archive to create a lower-precision copy.' : 'Create a lower-precision copy to reduce memory use.'} Quality may decrease.</p>}
       {job ? <section className="quant-job" aria-live="polite">
         <strong>{running ? (job.stage === 'restoring' ? 'Restoring model' : 'Quantizing') :
           job.state === 'done' ? 'Quantization complete' : job.state === 'failed' ? 'Quantization failed' : 'Quantization cancelled'}</strong>

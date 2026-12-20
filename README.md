@@ -12,7 +12,7 @@ A desktop library for local AI models on Windows x64 and Apple Silicon Macs.
 
 </div>
 
----
+![LoadedLLM library showing local models, quantizations and file sizes](docs/images/library.png)
 
 If you only keep a Q4, you can't recover the original BF16 weights from it. LoadedLLM lets you archive the originals, restore them bit for bit, and make a different quant later without downloading the model again.
 
@@ -24,6 +24,8 @@ If you only keep a Q4, you can't recover the original BF16 weights from it. Load
 | LFM3 Omni 2B | 4.48 GB | 2.88 GB | **35.6%** |
 
 These are individual developer tests. Sizes are rounded. Savings depend on the weights and what’s already in your archive. Related models can share identical chunks, so adding a variant can cost less space than archiving it alone.
+
+![Example archive view showing Inkling 2 Mini reduced from 49.3 GB to 23.3 GB](docs/images/compression.png)
 
 **Compression saves disk space.** Restore the model to use the original files. Quantization creates a separate, lower-precision copy for inference.
 
@@ -104,6 +106,12 @@ Both platforms need Node.js 22.13+ with npm and stable Rust. Keep Node and Cargo
 </details>
 
 ## Using LoadedLLM
+
+| Browse archives and shared weights | Choose a quantization preset |
+| :---: | :---: |
+| [![Archived models and restore controls](docs/images/archives.png)](docs/images/archives.png) | [![Selecting Q4_K_M for a local GGUF](docs/images/quantization.png)](docs/images/quantization.png) |
+| **Compare Hugging Face downloads** | **Inspect local model files** |
+| [![Choosing a Qwen model variant to download](docs/images/discover.png)](docs/images/discover.png) | [![Qwen model files by quantization and size](docs/images/model-details.png)](docs/images/model-details.png) |
 
 ### Find models across drives
 

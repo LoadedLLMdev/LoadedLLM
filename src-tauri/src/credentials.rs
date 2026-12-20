@@ -46,9 +46,6 @@ fn vault<T>(interactive: bool, op: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
-#[cfg(target_os = "macos")]
-static SESSION: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
-
 fn wipe_bytes(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
         unsafe {
@@ -66,54 +63,29 @@ fn valid_beta_format(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-pub fn beta_token(interactive: bool) -> Result<Option<String>> {
-    #[cfg(target_os = "macos")]
-    let mut session = SESSION.lock().map_err(|_| VAULT)?;
-    #[cfg(target_os = "macos")]
-    if let Some(bytes) = session.as_ref() {
-        return String::from_utf8(bytes.clone())
-            .map(Some)
-            .map_err(|_| INVALID);
-    }
-    let saved = vault(interactive, || BETA.get()).map_err(|e| {
+pub fn beta_token() -> Result<Option<String>> {
+    let saved = vault(true, || BETA.get()).map_err(|e| {
         if cfg!(target_os = "macos") && e == VAULT {
-            "Beta checks paused. Click Check for updates to request Keychain access."
+            "Download canceled. LoadedLLM couldn’t read your GitHub beta token from Keychain. You can still check for updates."
         } else {
             e
         }
     })?;
     match saved {
-        Some(token) if valid_beta_format(&token) => {
-            #[cfg(target_os = "macos")]
-            {
-                *session = Some(token.as_bytes().to_vec());
-            }
-            Ok(Some(token))
-        }
+        Some(token) if valid_beta_format(&token) => Ok(Some(token)),
         Some(_) => Err(INVALID),
         None => Ok(None),
     }
 }
 
 pub fn set_beta(token: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut session = SESSION.lock().map_err(|_| VAULT)?;
-    #[cfg(target_os = "macos")]
-    if let Some(mut old) = session.take() {
-        wipe_bytes(&mut old);
-    }
     vault(true, || {
         if token.is_empty() {
             BETA.remove()
         } else {
             save(&BETA, token)
         }
-    })?;
-    #[cfg(target_os = "macos")]
-    if !token.is_empty() {
-        *session = Some(token.as_bytes().to_vec());
-    }
-    Ok(())
+    })
 }
 
 impl Native<'_> {

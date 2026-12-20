@@ -222,7 +222,7 @@ pub async fn set_beta_access(state: AppLibrary<'_>, token: String) -> Result<(),
     .await
 }
 
-fn access(beta: bool, interactive: bool) -> Result<Option<String>, String> {
+fn install_access(beta: bool) -> Result<Option<String>, String> {
     if !beta {
         return Ok(None);
     }
@@ -230,9 +230,78 @@ fn access(beta: bool, interactive: bool) -> Result<Option<String>, String> {
     let _cred_guard = BETA_CRED_LOCK
         .lock()
         .map_err(|_| "Credential lock poisoned.".to_owned())?;
-    crate::credentials::beta_token(interactive)?
+    crate::credentials::beta_token()?
         .map(Some)
         .ok_or_else(|| "Reconnect your private beta access.".into())
+}
+
+// This is a notification hint only. Installation independently checks the private
+// manifest, exact requested version, package URL and signature.
+fn beta_hint(
+    mut fetch: impl FnMut(&str) -> Result<serde_json::Value, String>,
+) -> Result<String, String> {
+    let runs = fetch("https://api.github.com/repos/LoadedLLMdev/LoadedLLM/actions/workflows/beta.yml/runs?branch=main&status=success&per_page=1")?;
+    let run = &runs["workflow_runs"][0];
+    let invalid = "Could not identify the latest successful beta build.";
+    if run["conclusion"] != "success"
+        || run["head_branch"] != "main"
+        || run["path"] != ".github/workflows/beta.yml"
+    {
+        return Err(invalid.into());
+    }
+    let sha = run["head_sha"]
+        .as_str()
+        .filter(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or(invalid)?;
+    let number = run["run_number"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or(invalid)?;
+    let config = fetch(&format!(
+        "https://raw.githubusercontent.com/LoadedLLMdev/LoadedLLM/{sha}/src-tauri/tauri.conf.json"
+    ))?;
+    // Match the version formula in .github/workflows/beta.yml at that exact commit.
+    let base = config["version"].as_str().ok_or(invalid)?;
+    let (prefix, patch) = base.rsplit_once('.').ok_or(invalid)?;
+    let next = patch
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or(invalid)?;
+    Ok(format!("{prefix}.{next}-{number}"))
+}
+
+fn public_beta_check(app: &AppHandle) -> Result<Option<String>, String> {
+    if !beta_supported() {
+        return Err("Beta is unavailable in this build.".into());
+    }
+    let error = "Could not check beta builds on GitHub. Try again later.";
+    let client = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .referer(false)
+        .timeout(Duration::from_secs(15))
+        .redirect(Policy::none())
+        .build()
+        .map_err(|_| error)?;
+    let version = beta_hint(|url| {
+        let response = request(&client, url, None)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| error)?;
+        let mut bytes = Vec::new();
+        response
+            .take(262145)
+            .read_to_end(&mut bytes)
+            .map_err(|_| error)?;
+        if bytes.len() > 262144 {
+            return Err(error.into());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| error.into())
+    })?;
+    let current = &app.package_info().version;
+    let next = version.parse().map_err(|_| "Invalid beta version.")?;
+    Ok(current.cmp(&next).is_lt().then_some(version))
 }
 
 fn check(app: &AppHandle, lib: &Library, token: Option<&str>) -> Result<Option<Update>, String> {
@@ -274,11 +343,14 @@ pub async fn check_update(
     app: AppHandle,
     state: AppLibrary<'_>,
     beta: bool,
-    interactive: bool,
 ) -> Result<Option<String>, String> {
     let lib = Arc::clone(state.inner());
     background(move || {
-        Ok(check(&app, &lib, access(beta, interactive)?.as_deref())?.map(|u| u.version))
+        if beta {
+            ready(&lib, false)?;
+            return public_beta_check(&app);
+        }
+        Ok(check(&app, &lib, None)?.map(|u| u.version))
     })
     .await
 }
@@ -299,7 +371,7 @@ pub async fn install_update(
             .try_lock()
             .map_err(|_| "An update is already running.")?;
         ready(&lib, true)?;
-        let token = access(beta, true)?;
+        let token = install_access(beta)?;
         let update = check(&app, &lib, token.as_deref())?
             .filter(|u| u.version == version)
             .ok_or("The release changed. Check again.")?;
@@ -434,8 +506,25 @@ mod tests {
         input["version"] = "0.1.11-3".into();
         input["platforms"]["darwin-aarch64"]["signature"] = "".into();
         assert!(beta_manifest(input, api).is_err());
-        assert!(access(false, false).unwrap().is_none());
-        assert!(access(false, true).unwrap().is_none());
+        assert!(install_access(false).unwrap().is_none());
+    }
+
+    #[test]
+    fn beta_hint_uses_only_public_metadata_and_rejects_untrusted_paths() {
+        let sha = "a".repeat(40);
+        let mut runs = serde_json::json!({"workflow_runs":[{"head_sha":sha,"run_number":10,
+            "head_branch":"main","conclusion":"success","path":".github/workflows/beta.yml"}]});
+        let version = beta_hint(|url| {
+            if url.starts_with("https://api.github.com/repos/LoadedLLMdev/LoadedLLM/actions/workflows/beta.yml/runs?") {
+                return Ok(runs.clone());
+            }
+            assert_eq!(url, format!("https://raw.githubusercontent.com/LoadedLLMdev/LoadedLLM/{sha}/src-tauri/tauri.conf.json"));
+            Ok(serde_json::json!({"version":"0.1.10"}))
+        }).unwrap();
+        assert_eq!(version, "0.1.11-10");
+        runs["workflow_runs"][0]["head_sha"] = "../main".into();
+        assert!(beta_hint(|_| Ok(runs.clone())).is_err());
+        assert!(beta_hint(|_| Ok(serde_json::json!({"workflow_runs":[]}))).is_err());
     }
 
     #[test]

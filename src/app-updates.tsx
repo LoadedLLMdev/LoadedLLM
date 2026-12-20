@@ -35,14 +35,16 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     running.current = true;
     if (!background) setPhase('checking');
     try {
-      const next = await invoke<string | null>('check_update', {beta});
+      const next = await invoke<string | null>('check_update', {beta, interactive: !background});
       const now = Date.now();
       setLaterUntil(until => until <= now ? 0 : until);
       setAvailable(next || '');
       setPhase(next ? 'idle' : 'current');
       setPrompt(Boolean(background && next));
     } catch (e) {
-      if (!background) {
+      if (!background || (beta && String(e).includes('Keychain'))) {
+        setAvailable('');
+        setPrompt(false);
         setError(String(e));
         setPhase('error');
       }

@@ -222,7 +222,7 @@ pub async fn set_beta_access(state: AppLibrary<'_>, token: String) -> Result<(),
     .await
 }
 
-fn access(beta: bool) -> Result<Option<String>, String> {
+fn access(beta: bool, interactive: bool) -> Result<Option<String>, String> {
     if !beta {
         return Ok(None);
     }
@@ -230,7 +230,7 @@ fn access(beta: bool) -> Result<Option<String>, String> {
     let _cred_guard = BETA_CRED_LOCK
         .lock()
         .map_err(|_| "Credential lock poisoned.".to_owned())?;
-    crate::credentials::beta_token()?
+    crate::credentials::beta_token(interactive)?
         .map(Some)
         .ok_or_else(|| "Reconnect your private beta access.".into())
 }
@@ -274,9 +274,13 @@ pub async fn check_update(
     app: AppHandle,
     state: AppLibrary<'_>,
     beta: bool,
+    interactive: bool,
 ) -> Result<Option<String>, String> {
     let lib = Arc::clone(state.inner());
-    background(move || Ok(check(&app, &lib, access(beta)?.as_deref())?.map(|u| u.version))).await
+    background(move || {
+        Ok(check(&app, &lib, access(beta, interactive)?.as_deref())?.map(|u| u.version))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -295,7 +299,7 @@ pub async fn install_update(
             .try_lock()
             .map_err(|_| "An update is already running.")?;
         ready(&lib, true)?;
-        let token = access(beta)?;
+        let token = access(beta, true)?;
         let update = check(&app, &lib, token.as_deref())?
             .filter(|u| u.version == version)
             .ok_or("The release changed. Check again.")?;
@@ -430,7 +434,8 @@ mod tests {
         input["version"] = "0.1.11-3".into();
         input["platforms"]["darwin-aarch64"]["signature"] = "".into();
         assert!(beta_manifest(input, api).is_err());
-        assert!(access(false).unwrap().is_none());
+        assert!(access(false, false).unwrap().is_none());
+        assert!(access(false, true).unwrap().is_none());
     }
 
     #[test]

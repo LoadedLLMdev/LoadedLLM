@@ -116,6 +116,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
               value={hfToken} disabled={!!pending} onChange={e => setHfToken(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && hfToken.trim()) void run('set_hf_token', {token: hfToken.trim()}); }}/>
             <button disabled={!!pending || !hfToken.trim()} onClick={() => run('set_hf_token', {token: hfToken.trim()})}>Save</button>
+            {catalog.hfTokenIssue?.includes('Keychain') && <button disabled={!!pending} onClick={() => run('unlock_hf_token')}>Unlock</button>}
             {(catalog.hfTokenConfigured || catalog.hfTokenIssue) && <button className="pref-remove" disabled={!!pending} onClick={() => run('set_hf_token', {token: ''})}>Clear</button>}
           </div>
         </div>

@@ -943,6 +943,15 @@ async fn search_hub(
 }
 
 #[tauri::command]
+async fn unlock_hf_token(state: AppLibrary<'_>) -> Result<(), String> {
+    let library = Arc::clone(state.inner());
+    background(move || {
+        library.load_token(true);
+        Ok(())
+    }).await
+}
+
+#[tauri::command]
 async fn set_hf_token(state: AppLibrary<'_>, token: String) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
     background(move || library.set_hf_token(token)).await
@@ -1004,6 +1013,7 @@ fn main() {
             offline_mode,
             set_auto_lookup,
             set_hf_token,
+            unlock_hf_token,
             load_repo,
             search_hub,
             start_download,

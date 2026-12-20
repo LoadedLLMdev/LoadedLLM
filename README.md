@@ -56,7 +56,7 @@ Open the locally built app and tell me where it is.
 ```
 
 <details>
-<summary><strong>Review security first</strong> · Optional alternative prompt</summary>
+<summary><strong>Review security first (recommended)</strong> · Optional alternative prompt</summary>
 
 Use this instead of the standard prompt for a deeper review before any project code runs. It takes more time. A matching checksum alone cannot establish that the code is safe.
 

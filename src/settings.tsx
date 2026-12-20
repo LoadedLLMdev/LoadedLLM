@@ -9,7 +9,7 @@ type SettingsProps = {
   onGuide: () => void;
   updates: ReturnType<typeof useAppUpdates>;
   catalog: Catalog;
-  chooseFolders: () => Promise<void>;
+  chooseFolders: () => Promise<boolean>;
   openFolder: (path: string) => void;
   refresh: () => Promise<void>;
   report: (message: string, error?: boolean) => void;

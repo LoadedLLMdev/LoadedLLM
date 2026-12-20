@@ -26,6 +26,7 @@ import './transfers.css';
 import { Storage } from './storage';
 import { SettingsPage } from './settings';
 import { LibraryStart } from './library-start';
+import { SetupGuide } from './setup-guide';
 
 const navigation = [
   { id: 'library', label: 'Library', icon: Layers3 },
@@ -70,7 +71,7 @@ function App() {
   const [archiveOverview, setArchiveOverview] = useState<ArchiveOverview>();
   const [archivePickerInitial, setArchivePickerInitial] = useState<string[] | null>(null);
   const [quantTarget, setQuantTarget] = useState<QuantTarget | null>(null);
-  const [page, setPage] = useState('library');
+  const [page, setPage] = useState(() => localStorage.getItem('setupComplete') ? 'library' : 'launch');
   const [compact, setCompact] = useState(() => localStorage.getItem('sidebar') === 'compact');
   const [layout, setLayout] = useState(() => localStorage.getItem('layout') === 'list' ? 'list' : 'grid');
   const [query, setQuery] = useState('');
@@ -94,7 +95,12 @@ function App() {
   const refresh = useCallback(async () => {
     try {
       const next = await invoke<Catalog | null>('catalog', { revision: revision.current });
-      if (next && next.revision > revision.current) { revision.current = next.revision; setCatalog(next); }
+      if (next && next.revision > revision.current) {
+        revision.current = next.revision;
+        setCatalog(next);
+        setPage(current => current !== 'launch' ? current :
+          next.roots.length || next.files.length ? 'library' : 'guide');
+      }
       setConnectionError('');
       if (!connectedRef.current) { setConnected(true); connectedRef.current = true; }
     } catch (error) { setConnectionError(String(error)); }
@@ -178,13 +184,14 @@ function App() {
     try {
       const count = await invoke<number>('choose_folders');
       if (count) {
-        if (libraryPage || page === 'guide') navigate('library');
-        if (downloadRepo === null && (models.length || !(libraryPage || page === 'guide'))) {
+        if (libraryPage) navigate('library');
+        if (page !== 'guide' && downloadRepo === null && (models.length || !libraryPage)) {
           showToast(count === 1 ? 'Library folder added.' : `${count} library folders added.`);
         }
       }
       await refresh();
-    } catch (error) { showToast(String(error), true); }
+      return count > 0;
+    } catch (error) { showToast(String(error), true); return false; }
     finally { setBusy(''); }
   }
   const deferredQuery = useDeferredValue(query.trim().toLocaleLowerCase());
@@ -218,9 +225,15 @@ function App() {
   const driveInfo = driveName && catalog.drives?.[driveName];
   const driveRatio = driveInfo && driveInfo.total > 0 ? 100 * (driveInfo.total - driveInfo.free) / driveInfo.total : 0;
 
-  const start = page === 'guide' || (page === 'library' && !models.length);
-  return <div className={`app-shell reference-workspace ${!driveName ? 'no-volume' : ''} ${nativeMac ? 'native-mac' : ''} ${compact ? 'sidebar-compact' : ''}`}>
+  const start = page === 'library' && !models.length;
+  const setup = page === 'guide' || page === 'launch';
+  return <div className={`app-shell reference-workspace ${setup || !driveName ? 'no-volume' : ''} ${nativeMac ? 'native-mac' : ''} ${compact ? 'sidebar-compact' : ''}`}>
     {nativeMac ? <div aria-hidden="true"/> : <TitleBar/>}
+    {setup ? page === 'launch' ? <div className="loading" role="status">{connectionError || 'Opening library…'}</div> :
+      <SetupGuide catalog={catalog} busy={busy === 'folders'} onAdd={chooseFolders} onFinish={destination=>{
+        localStorage.setItem('setupComplete','yes');
+        navigate(destination);
+      }}/> :
     <div className="app-workspace" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <nav className="sidebar" aria-label="Library navigation">
         <button type="button" className="nav-collapse" onClick={() => { setCompact(!compact); localStorage.setItem('sidebar', !compact ? 'compact' : 'expanded'); }}
@@ -251,7 +264,7 @@ function App() {
       <div className="main-shell">
         <main className="content-scroll" ref={contents}>
           <div className={start ? 'content start-content' : 'content'}>
-            {start && !connectionError && (connected ? <LibraryStart guide={page === 'guide'} catalog={catalog} busy={busy === 'folders'} downloading={downloadsActive > 0} go={navigate} onAdd={chooseFolders}/>
+            {start && !connectionError && (connected ? <LibraryStart catalog={catalog} busy={busy === 'folders'} downloading={downloadsActive > 0} go={navigate} onAdd={chooseFolders}/>
               : <div className="loading" role="status"><LoaderCircle size={20} className="spin"/>Loading your library…</div>)}
             {libraryPage && !start && <header className="page-header library-header"><div className={page === 'library' ? 'sr-only' : undefined}><h1>{title}</h1></div>
               <div className="page-actions">
@@ -337,8 +350,8 @@ function App() {
           </div>
         </main>
       </div>
-    </div>
-    {driveName && <footer className="storage-status" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
+    </div>}
+    {!setup && driveName && <footer className="storage-status" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
       <button className="drive-footer" onClick={() => navigate('storage')} title="Storage usage">
         <span className="drive-label"><HardDrive size={20} strokeWidth={1.55}/><strong>{driveName ? `${driveName} Drive` : 'Storage'}</strong></span>
         <span className="drive-summary">{driveInfo
@@ -370,7 +383,7 @@ function App() {
     />}
     {downloadRepo !== null && <DownloadModel catalog={catalog} initialRepo={downloadRepo} onClose={() => setDownloadRepo(null)} onFolders={chooseFolders}
       onStarted={count => { setDownloadRepo(null); void refreshTransfers(); navigate('downloads'); showToast(count ? 'Model download queued.' : 'The selected files are already in Downloads.'); }}/>}
-    {!toast && !activeModel && downloadRepo === null && archivePickerInitial === null && !quantTarget && !busy && <UpdateNotice updates={updates}/>}
+    {!setup && !toast && !activeModel && downloadRepo === null && archivePickerInitial === null && !quantTarget && !busy && <UpdateNotice updates={updates}/>}
     {toast && <div className={`toast ${toast.error ? 'toast-error' : ''}`} role={toast.error ? 'alert' : 'status'}>
       {toast.error ? <CircleAlert size={17}/> : <CircleCheck size={17}/>}<span>{toast.message}</span>
       <button className="icon-button" onClick={() => setToast(undefined)} aria-label="Dismiss notification"><X size={15}/></button>

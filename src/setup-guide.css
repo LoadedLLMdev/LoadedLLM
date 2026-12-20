@@ -1,0 +1,45 @@
+.setup-guide {position:relative;overflow:auto;display:grid;grid-template-rows:60px 1fr;min-height:0;background:#030303;color:#fafafa}
+.setup-guide header {display:grid;align-items:center;grid-template-columns:1fr auto 1fr;padding:0 26px;z-index:1}
+.setup-guide button {display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:38px;font-size:14px;transition:background .18s,color .18s,transform .18s}
+.setup-guide header button {justify-self:start;color:#acacb1}
+.setup-guide header button:hover {color:#fff}
+.setup-guide .guide-skip {grid-column:3;justify-self:end}
+.guide-meter {grid-column:2;display:flex;gap:6px}
+.guide-meter i {height:3px;width:31px;border-radius:3px;background:#313135;transition:background .25s}
+.guide-meter .lit {background:#ff6262}
+.setup-guide section {align-self:center;text-align:center;padding:0 28px clamp(30px,8vh,88px)}
+.guide-prism {position:relative;pointer-events:none;aspect-ratio:3/2;mix-blend-mode:screen;isolation:isolate}
+.setup-guide .guide-prism {width:min(72vw,57vh,640px);margin:0 auto 8px}
+.guide-prism img,.guide-prism svg {display:block;width:100%;height:100%;position:absolute;inset:0}
+.guide-prism img {animation:prism-breathe 6s ease-in-out infinite}
+.guide-prism svg {mix-blend-mode:screen}
+.prism-rim {stroke-dasharray:9 91;animation:rim-pass 7.5s linear infinite}
+.prism-sheen {animation:glass-pass 7.5s ease-in-out infinite}
+.prism-beam {animation:beam-pass 7.5s ease-in-out infinite}
+.prism-reflection {animation:floor-pass 7.5s ease-in-out infinite;transform-origin:963px 826px}
+@keyframes prism-breathe {0%,100%{opacity:.76}50%{opacity:1}}
+@keyframes rim-pass {from{stroke-dashoffset:10;opacity:0}15%,74%{opacity:.82}to{stroke-dashoffset:-90;opacity:0}}
+@keyframes glass-pass {0%,4%{transform:translateY(870px);opacity:0}18%{opacity:.72}38%,100%{transform:translateY(-250px);opacity:0}}
+@keyframes beam-pass {0%,28%{transform:translate(769px,116px);opacity:0}36%{opacity:1}60%{opacity:.5}70%,100%{transform:translate(1168px,802px);opacity:0}}
+@keyframes floor-pass {0%,42%,100%{opacity:0;transform:scale(.45)}69%{opacity:.84;transform:scale(1.24)}}
+.guide-copy {margin:0 auto;max-width:580px;min-height:clamp(194px,24vh,245px);animation:guide-in .32s ease-out}
+@keyframes guide-in {from{transform:translateY(9px);opacity:0}}
+.guide-copy h1 {font-size:clamp(29px,4.5vh,46px);line-height:1.14;letter-spacing:-.044em;font-weight:620;margin:0;outline:none}
+.guide-copy p {font-size:clamp(15px,1.9vh,18px);line-height:1.55;max-width:48ch;margin:14px auto 0;color:#aaaab1;text-wrap:balance}
+.guide-copy b {font-weight:550;color:#eee}
+.guide-path {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#f2c1c1;margin-top:10px}
+.guide-buttons {display:flex;gap:12px;justify-content:center;margin-top:clamp(20px,3.5vh,34px)}
+.guide-buttons button {border-radius:12px;min-height:46px;padding:0 22px;background:#19191c;border:1px solid #333338;font-size:15px;font-weight:560}
+.guide-buttons button:hover {background:#242427;transform:translateY(-1px)}
+.guide-buttons .guide-primary {background:#ff6060;border-color:#ff8989;color:#1c0404;box-shadow:0 5px 24px #ff28281c}
+.guide-buttons .guide-primary:hover {background:#ff7777}
+.guide-buttons button:active {transform:translateY(1px)}
+@media(max-height:650px) {
+  .setup-guide {grid-template-rows:48px 1fr}
+  .setup-guide section {padding-bottom:22px}
+  .setup-guide .guide-prism {width:min(51vh,400px);margin-bottom:2px}
+}
+@media(prefers-reduced-motion:reduce) {
+  .guide-prism svg {display:none}
+  .guide-copy,.guide-prism img {animation:none}
+}

@@ -4,8 +4,8 @@ LoadedLLM is an MIT-licensed library for locally downloaded AI models on Windows
 
 ## Get started
 
-1. [Give the prompt below to your coding agent](#agent-prompt) or [build the source ZIP yourself](#build-from-source). New public releases use a versioned ZIP. Older releases may still list installers.
-2. Use the folder-plus button beside **Library** or choose **Settings → Add folder**. Select one or more model folders on any mounted drive.
+1. [Give the prompt below to your coding agent](#agent-prompt) or [build the source ZIP yourself](#build-from-source). Public releases use a versioned source ZIP. Legacy installers have been retired.
+2. On first launch, select **Choose folder**. To add more folders later, use **Settings → Add folder**. Select one or more model folders on any mounted drive.
 3. Search with **Ctrl+K**, switch between grid and list views, or open a model to inspect its variants, metadata, and local files.
 
 Open **Discover** to choose files from a public Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.

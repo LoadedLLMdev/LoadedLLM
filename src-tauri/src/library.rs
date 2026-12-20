@@ -223,9 +223,9 @@ impl Library {
         })
     }
 
-    fn load_token(&self) {
+    pub fn load_token(&self, interactive: bool) {
         let _guard = self.credential_lock.lock().unwrap();
-        let result = crate::credentials::load(&self.data_dir);
+        let result = crate::credentials::load(&self.data_dir, interactive);
         let mut inner = self.inner.lock().unwrap();
         inner.token_issue = result.as_ref().err().copied();
         hub::set_token(result.ok().flatten());
@@ -587,7 +587,7 @@ impl Record {
 pub fn watcher(library: &Arc<Library>) {
     let library = Arc::clone(library);
     thread::spawn(move || {
-        library.load_token();
+        library.load_token(false);
         crate::transfers::finish_interrupted_cancellations(&library);
         library.request_scan(true);
         loop {

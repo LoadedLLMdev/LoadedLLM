@@ -23,6 +23,32 @@ trait Store {
 struct Native<'a>(&'a str);
 const BETA: Native = Native("app.loadedllm.library.beta");
 
+// Serialize both services while temporarily requesting non-interactive Keychain access.
+// An item requiring consent stays locked until the user explicitly retries.
+fn vault<T>(interactive: bool, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    #[cfg(target_os = "macos")]
+    {
+        use security_framework::os::macos::keychain::SecKeychain;
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = LOCK.lock().map_err(|_| VAULT)?;
+        let _quiet =
+            if !interactive && SecKeychain::user_interaction_allowed().map_err(|_| VAULT)? {
+                Some(SecKeychain::disable_user_interaction().map_err(|_| VAULT)?)
+            } else {
+                None
+            };
+        op()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = interactive;
+        op()
+    }
+}
+
+#[cfg(target_os = "macos")]
+static SESSION: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
 fn wipe_bytes(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
         unsafe {
@@ -40,20 +66,54 @@ fn valid_beta_format(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-pub fn beta_token() -> Result<Option<String>> {
-    match BETA.get()? {
-        Some(token) if valid_beta_format(&token) => Ok(Some(token)),
+pub fn beta_token(interactive: bool) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    let mut session = SESSION.lock().map_err(|_| VAULT)?;
+    #[cfg(target_os = "macos")]
+    if let Some(bytes) = session.as_ref() {
+        return String::from_utf8(bytes.clone())
+            .map(Some)
+            .map_err(|_| INVALID);
+    }
+    let saved = vault(interactive, || BETA.get()).map_err(|e| {
+        if cfg!(target_os = "macos") && e == VAULT {
+            "Beta checks paused. Click Check for updates to request Keychain access."
+        } else {
+            e
+        }
+    })?;
+    match saved {
+        Some(token) if valid_beta_format(&token) => {
+            #[cfg(target_os = "macos")]
+            {
+                *session = Some(token.as_bytes().to_vec());
+            }
+            Ok(Some(token))
+        }
         Some(_) => Err(INVALID),
         None => Ok(None),
     }
 }
 
 pub fn set_beta(token: &str) -> Result<()> {
-    if token.is_empty() {
-        BETA.remove()
-    } else {
-        save(&BETA, token)
+    #[cfg(target_os = "macos")]
+    let mut session = SESSION.lock().map_err(|_| VAULT)?;
+    #[cfg(target_os = "macos")]
+    if let Some(mut old) = session.take() {
+        wipe_bytes(&mut old);
     }
+    vault(true, || {
+        if token.is_empty() {
+            BETA.remove()
+        } else {
+            save(&BETA, token)
+        }
+    })?;
+    #[cfg(target_os = "macos")]
+    if !token.is_empty() {
+        *session = Some(token.as_bytes().to_vec());
+    }
+    Ok(())
 }
 
 impl Native<'_> {
@@ -259,12 +319,22 @@ fn migrate(store: &impl Store, dir: &Directory) -> Result<Option<String>> {
     Ok(saved)
 }
 
-pub fn load(path: &Path) -> Result<Option<String>> {
+pub fn load(path: &Path, interactive: bool) -> Result<Option<String>> {
     let dir = Directory::open(path).map_err(|_| LEGACY)?;
-    migrate(&STORE, &dir)
+    vault(interactive, || migrate(&STORE, &dir)).map_err(|e| {
+        if cfg!(target_os = "macos") && e == VAULT {
+            "Saved token unavailable. Click Unlock to request Keychain access."
+        } else {
+            e
+        }
+    })
 }
 
 pub fn update(path: &Path, token: &str) -> Result<()> {
+    vault(true, || update_saved(path, token))
+}
+
+fn update_saved(path: &Path, token: &str) -> Result<()> {
     let dir = Directory::open(path).map_err(|_| LEGACY)?;
     if !token.is_empty() {
         save(&STORE, token)?;
@@ -283,6 +353,19 @@ mod tests {
     use super::*;
     use crate::verification::TestDirectory;
     use std::{cell::RefCell, fs};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quiet_read_restores_interaction_even_on_error() {
+        use security_framework::os::macos::keychain::SecKeychain;
+        let before = SecKeychain::user_interaction_allowed().unwrap();
+        let result: Result<()> = vault(false, || {
+            assert!(!SecKeychain::user_interaction_allowed().unwrap());
+            Err(VAULT)
+        });
+        assert_eq!(result, Err(VAULT));
+        assert_eq!(SecKeychain::user_interaction_allowed().unwrap(), before);
+    }
 
     #[derive(Default)]
     struct Fake {

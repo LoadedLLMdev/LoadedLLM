@@ -4,6 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, FlaskConical, RefreshCw } from 'lucide-react';
 
 const day = 24 * 60 * 60 * 1000;
+const betaDownload = navigator.userAgent.includes('Macintosh')
+  ? 'The private download uses your GitHub beta token. macOS may ask for Keychain access.'
+  : 'The private download uses your saved GitHub beta token.';
 
 export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: boolean, report: (s: string, error: boolean) => void) {
   const [automatic, setAutomatic] = useState(() => localStorage.getItem('autoUpdates') !== 'off');
@@ -35,14 +38,14 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     running.current = true;
     if (!background) setPhase('checking');
     try {
-      const next = await invoke<string | null>('check_update', {beta, interactive: !background});
+      const next = await invoke<string | null>('check_update', {beta});
       const now = Date.now();
       setLaterUntil(until => until <= now ? 0 : until);
       setAvailable(next || '');
       setPhase(next ? 'idle' : 'current');
       setPrompt(Boolean(background && next));
     } catch (e) {
-      if (!background || (beta && String(e).includes('Keychain'))) {
+      if (!background) {
         setAvailable('');
         setPrompt(false);
         setError(String(e));
@@ -160,7 +163,7 @@ export function useAppUpdates(online: boolean, occupied: boolean, settingsOpen: 
     installing ? progress === 102 ? 'Checking the new build and replacing the app…' :
     progress === 101 ? 'Building on this computer. Keep LoadedLLM open. This can take several minutes.' :
     progress === 100 ? 'Verifying and installing…' : 'Downloading update… ' + progress + '%' :
-    available ? 'Version ' + available + ' is available. ' + (beta ? '' : 'Builds locally using Node.js, Rust and native build tools. ') + (occupied ? 'Finish active jobs before restarting.' : 'LoadedLLM will restart.') :
+    available ? 'Version ' + available + ' is available. ' + (beta ? betaDownload + ' ' : 'Builds locally using Node.js, Rust and native build tools. ') + (occupied ? 'Finish active jobs before restarting.' : 'LoadedLLM will restart.') :
     phase === 'current' ? 'You’re up to date.' : 'Check GitHub for a newer version of the app.';
   return {automatic, beta, supported, connect, online, version, available, phase, installing, progress, show, status, later, install, toggle,
     action: available ? install : () => check(false),
@@ -176,7 +179,7 @@ export function UpdateNotice({updates: u}: {updates: Updates}) {
     <div>
       <strong role="status">{u.installing ? u.status : 'LoadedLLM ' + u.available + ' is available'}</strong>
       {u.installing ? <progress value={u.progress >= 100 ? undefined : u.progress} max={100}/> : <>
-        <p>{u.beta ? 'Would you like to update now?' : 'Build the signed source on this computer? Requires Node.js, Rust and native build tools. This can take several minutes.'}</p>
+        <p>{u.beta ? betaDownload : 'Build the signed source on this computer? Requires Node.js, Rust and native build tools. This can take several minutes.'}</p>
         <div className="update-actions">
           <button onClick={u.install}>{u.beta ? 'Update & Restart' : 'Build & Restart'}</button>
           <button onClick={u.later}>Later</button>
@@ -196,7 +199,7 @@ export function AppUpdates({updates: u}: {updates: Updates}) {
         <FlaskConical/>
         <div>
           <strong>{u.beta ? 'Private beta' : 'Stable updates'}</strong>
-          <p>{u.beta ? 'Only signed test builds. Returning to stable waits for a newer public version.' :
+          <p>{u.beta ? 'Checks use public build information. Downloads require private GitHub access.' :
             'Join the private beta with a fine-grained GitHub token. Grant Contents read access only to LoadedLLM-beta.'}</p>
         </div>
         <div className="pref-actions pref-token-controls">

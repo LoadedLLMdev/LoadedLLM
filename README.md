@@ -4,30 +4,34 @@
 
 # LoadedLLM
 
-**Keep the original weights. Make your own quants.**
+**Keep more models. Use less storage.**
 
-A desktop library for local AI models on Windows x64 and Apple Silicon Macs.
+A free, open-source desktop app for lossless compression, offline quantization, downloads, and model management on Windows x64 and Apple Silicon Macs.
 
 [Install with an agent](#install-with-an-agent) · [Storage results](#storage-results) · [Using LoadedLLM](#using-loadedllm) · [Privacy](#privacy) · [MIT license](LICENSE)
 
 </div>
 
-![LoadedLLM library showing local models, quantizations and file sizes](docs/images/library.png)
-
-If you only keep a Q4, you can't recover the original BF16 weights from it. LoadedLLM lets you archive the originals, restore them bit for bit, and make a different quant later without downloading the model again.
+<!-- Add the launch demo here when available. -->
+![Example archive view showing Inkling 2 Mini reduced from 49.3 GB to 23.3 GB](docs/images/compression.png)
 
 ## Storage results
 
+**Lossless compression** lets you keep the original weights in less space. Restore the files byte for byte whenever you need them.
+
 | Model | Original | Archived | Space saved |
 | :--- | ---: | ---: | ---: |
-| Inkling 2 Mini | 49.3 GB | 23.3 GB | **52.7%** |
+| Inkling 2 Mini BF16 | 49.3 GB | 23.3 GB | **52.7%** |
+| Muse Glimmer 1.5 30B BF16 | 57.2 GB | 38.1 GB | **33.4%** |
 | LFM3 Omni 2B | 4.48 GB | 2.88 GB | **35.6%** |
 
-These are individual developer tests. Sizes are rounded. Savings depend on the weights and what’s already in your archive. Related models can share identical chunks, so adding a variant can cost less space than archiving it alone.
+These are individual developer tests. Sizes are rounded. Savings depend on the weights and what’s already in your archive.
 
-![Example archive view showing Inkling 2 Mini reduced from 49.3 GB to 23.3 GB](docs/images/compression.png)
+- **Deduplication** lets related models and fine-tunes share identical chunks of data. You only store those chunks once.
+- **Offline quantization** lets you create a Q4 copy today and a different quant later from the same BF16 weights, without downloading them again.
+- **Model management** brings models from multiple drives into one library, where you can also find and download models from Hugging Face.
 
-**Compression saves disk space.** Restore the model to use the original files. Quantization creates a separate, lower-precision copy for inference.
+![LoadedLLM library showing local models, quantizations and file sizes](docs/images/library.png)
 
 <a id="agent-prompt"></a>
 

@@ -149,6 +149,7 @@ name = "llma"
 version = "1.0.0"
 dependencies = [
  "blake3",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

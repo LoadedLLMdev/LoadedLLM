@@ -18,7 +18,8 @@ if (linux) {
 const bin = dirname(process.execPath);
 const npm = [join(bin,'node_modules/npm/bin/npm-cli.js'),
   resolve(bin,'../lib/node_modules/npm/bin/npm-cli.js'),
-  resolve(bin,'../libexec/lib/node_modules/npm/bin/npm-cli.js')].find(existsSync);
+  resolve(bin,'../libexec/lib/node_modules/npm/bin/npm-cli.js'),
+  ...(linux ? [resolve(bin,'../share/nodejs/npm/bin/npm-cli.js')] : [])].find(existsSync);
 if (!npm) throw new Error('Install Node.js with npm');
 
 const cliArgs = new Set(process.argv.slice(2));

@@ -90,11 +90,11 @@ jobs:
           npm run test:frontend
           cargo test --locked --manifest-path llma/Cargo.toml
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-fail-fast
-      - name: Test ZIP unpack, keyring, verified quantizer and public model download
+      - name: Test updater build, keyring, verified quantizer and public model download
         if: "!cancelled() && matrix.check == 'tests'"
         run: |
           cd "$RUNNER_TEMP/source"
-          export LOADEDLLM_PACKAGE_FIXTURES="$RUNNER_TEMP/fixtures" LOADEDLLM_TEST_UNPACK_ONLY=1
+          export LOADEDLLM_PACKAGE_FIXTURES="$RUNNER_TEMP/fixtures"
           mkdir "$LOADEDLLM_PACKAGE_FIXTURES"
           for file in llama-b13435-bin-{win-cpu-x64.zip,macos-arm64.tar.gz,ubuntu-x64.tar.gz}; do
             curl --retry 3 -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/b13435/$file" -o "$LOADEDLLM_PACKAGE_FIXTURES/$file"

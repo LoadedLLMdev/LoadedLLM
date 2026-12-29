@@ -40,6 +40,11 @@ foreach ($label in $targets.Keys) {
     try {
         if (!$ready) { throw 'Defender unavailable' }
         if (!$hashes[$label]) { throw 'No readable input' }
+        # Hosted runner work directories can be skipped even with exit code zero.
+        # Scan identical bytes in a new profile directory on the disposable VM.
+        $folder = New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE ("LoadedLLM-review-" + [guid]::NewGuid()))
+        $path = (Copy-Item -LiteralPath $path -Destination $folder.FullName -PassThru).FullName
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $hashes[$label]) { throw 'Scan copy mismatch' }
         $output = & $mp -Scan -ScanType 3 -File $path
         $code = $LASTEXITCODE
         $output | ForEach-Object { Write-Host $_ }
@@ -48,6 +53,7 @@ foreach ($label in $targets.Keys) {
             Write-Report "$label DETECTION - review Defender output"
             continue
         }
+        if ($output -match 'was skipped') { throw 'Defender skipped the scan' }
         if ($code -ne 0 -or !($output -match 'found no threats')) { throw 'No explicit clean result' }
         if ((Get-FileHash -LiteralPath $path).Hash -ne $hashes[$label]) { throw 'Target changed' }
         if (!$updated) { throw 'Scan reported no threats but current definitions were not confirmed' }

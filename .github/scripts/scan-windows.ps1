@@ -34,6 +34,27 @@ try {
     $updated = $code -eq 0 -and $status.AntivirusSignatureVersion -and !$status.DefenderSignaturesOutOfDate
 } catch { Write-Report "Defender availability or update failed - $($_.Exception.Message)" }
 
+# GitHub's disposable Windows image can exclude both drives and skip archives.
+# Only strengthen protection on the hosted VM. Never change a developer machine.
+$archives = $false
+if ($ready -and $env:GITHUB_ACTIONS -eq 'true' -and $env:VERIFY_RUNNER -eq 'github-hosted') {
+    try {
+        $prefs = Get-MpPreference
+        foreach ($root in $prefs.ExclusionPath) {
+            if ($root -in @('C:\', 'C:')) {
+                Remove-MpPreference -ExclusionPath $root
+                Write-Report 'Removed inherited system drive exclusion for the hosted VM'
+            }
+        }
+        if ($prefs.DisableArchiveScanning) {
+            Set-MpPreference -DisableArchiveScanning $false
+        }
+        Start-Sleep -Seconds 5
+        $archives = (Get-MpPreference).DisableArchiveScanning -eq $false
+        Write-Report "Archive scanning enabled - $archives"
+    } catch { Write-Report "Could not confirm hosted scan policy - $($_.Exception.Message)" }
+}
+
 $passed = 0
 foreach ($label in $targets.Keys) {
     $path = $targets[$label]
@@ -56,6 +77,7 @@ foreach ($label in $targets.Keys) {
         if ($output -match 'was skipped') { throw 'Defender skipped the scan' }
         if ($code -ne 0 -or !($output -match 'found no threats')) { throw 'No explicit clean result' }
         if ((Get-FileHash -LiteralPath $path).Hash -ne $hashes[$label]) { throw 'Target changed' }
+        if ($label -eq 'ZIP' -and !$archives) { throw 'Archive scanning unconfirmed' }
         if (!$updated) { throw 'Scan reported no threats but current definitions were not confirmed' }
         Write-Report "$label verified - no threats found"
         $passed++

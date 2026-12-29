@@ -66,6 +66,8 @@ jobs:
 
       - name: Hash files, update Defender and scan both targets
         if: always()
+        env:
+          VERIFY_RUNNER: ${{ runner.environment }}
         shell: powershell
         run: ./.github/scripts/scan-windows.ps1
 

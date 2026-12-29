@@ -1,0 +1,105 @@
+name: Windows production verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - name: Select fresh dependency and extraction directories
+        run: |
+          "CARGO_HOME=$env:RUNNER_TEMP\cargo-home" >> $env:GITHUB_ENV
+          "npm_config_cache=$env:RUNNER_TEMP\npm-cache" >> $env:GITHUB_ENV
+          "SOURCE=$env:RUNNER_TEMP\source" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Package committed source and verify SHA-256
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          node --version
+          npm --version
+          rustc -Vv
+          cargo --version
+          node scripts/package-source.mjs
+          $hash, $file = (Get-Content SHA256SUMS.txt) -split '  '
+          $zip = (Resolve-Path $file).Path
+          if ((Get-FileHash $zip).Hash -ne $hash) { throw 'ZIP hash mismatch' }
+          "LOADEDLLM_TEST_ZIP=$zip" >> $env:GITHUB_ENV
+          "Commit $env:GITHUB_SHA on $env:ImageOS $env:ImageVersion" >> $env:GITHUB_STEP_SUMMARY
+          "Original ZIP SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:SOURCE
+
+      - name: Verify registry pins and fetch locked Rust dependencies
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          import json, re, tomllib
+          from pathlib import Path
+          for name, dep in json.loads(Path('package-lock.json').read_bytes())['packages'].items():
+              if name and (not dep.get('resolved','').startswith('https://registry.npmjs.org/')
+                           or not dep.get('integrity','').startswith('sha512-')):
+                  raise SystemExit(f'Invalid npm pin {name}')
+          for project in ['src-tauri', 'llma']:
+              for dep in tomllib.loads(Path(project,'Cargo.lock').read_text())['package']:
+                  if 'source' in dep and (dep['source'] != 'registry+https://github.com/rust-lang/crates.io-index'
+                      or not re.fullmatch('[0-9a-f]{64}',dep.get('checksum',''))):
+                      raise SystemExit(f'Invalid Cargo pin {dep["name"]}')
+          '@ | python -
+          foreach ($dir in 'src-tauri','llma') {
+            cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "$dir/Cargo.toml"
+          }
+
+      - name: Build production EXE from extracted ZIP with normal npm ci and locked Cargo
+        working-directory: ${{ env.SOURCE }}
+        id: build
+        run: node scripts/build-source.mjs
+
+      - name: Hash files, update Defender and scan both targets
+        if: always()
+        shell: powershell
+        run: ./.github/scripts/scan-windows.ps1
+
+      - name: Frontend tests and npm cache integrity
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm run test:frontend
+          npm cache verify
+
+      - name: Compression and backend tests
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --manifest-path llma/Cargo.toml
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          cargo check --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
+
+      - name: Test updater unpacking of the same ZIP
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        working-directory: ${{ env.SOURCE }}
+        env:
+          LOADEDLLM_TEST_UNPACK_ONLY: '1'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml source_package_build -- --ignored
+
+      - name: Test native credentials, pinned quantizer archives, quantization and public download
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:LOADEDLLM_PACKAGE_FIXTURES = (New-Item -ItemType Directory "$env:RUNNER_TEMP/fixtures").FullName
+          foreach ($file in 'llama-b13435-bin-win-cpu-x64.zip','llama-b13435-bin-macos-arm64.tar.gz') {
+            Invoke-WebRequest "https://github.com/ggml-org/llama.cpp/releases/download/b13435/$file" -OutFile "$env:LOADEDLLM_PACKAGE_FIXTURES/$file"
+          }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --exact credentials::tests::isolated_native_store_roundtrip quant_package::tests::official_archives_unpack_without_running_tools quantize::native_quantizer_roundtrip transfers::tests::public_hub_verified_download --test-threads=1

@@ -45,7 +45,10 @@ const paths = entries.map(line => {
 });
 for (const path of files) assert.ok(paths.includes(path),path);
 const file = 'LoadedLLM-v'+version+'-source.zip';
-git('archive','--format=zip','--output='+resolve(file),'HEAD','--',...paths);
+// Keep release bytes independent of checkout line endings and the builder's time zone.
+execFileSync('git', ['-c','core.autocrlf=false','-c','core.eol=lf','archive',
+  '--format=zip','--output='+resolve(file),'HEAD','--',...paths],
+  {cwd, env: {...process.env, TZ: 'UTC'}});
 const digest = createHash('sha256').update(readFileSync(file)).digest('hex');
 writeFileSync('SHA256SUMS.txt', digest+'  '+file+'\n');
 console.log(digest, file);

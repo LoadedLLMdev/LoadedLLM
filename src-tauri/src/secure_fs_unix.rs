@@ -428,7 +428,16 @@ impl Directory {
                 return Err(io::Error::last_os_error());
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            // A crash between link and unlink would leave two names and break single-link checks.
+            if unsafe {
+                libc::renameat2(dir_fd, src.as_ptr(), dir_fd, dst.as_ptr(), libc::RENAME_NOREPLACE)
+            } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             // Atomic non-overwriting publish via linkat + unlinkat
             if unsafe { libc::linkat(dir_fd, src.as_ptr(), dir_fd, dst.as_ptr(), 0) } != 0 {

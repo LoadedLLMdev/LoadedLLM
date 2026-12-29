@@ -111,7 +111,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
             <p id="hf-token-help">
               {catalog.hfTokenConfigured
                 ? 'Saved in secure system storage for gated repositories.'
-                : 'Optional for gated models. Saved in Windows Credential Manager or macOS Keychain.'}
+                : 'Optional for gated models. Saved in Windows Credential Manager, macOS Keychain or Linux Secret Service.'}
             </p>
           </div>
           <div className="pref-actions pref-token-controls">

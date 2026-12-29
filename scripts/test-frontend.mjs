@@ -24,7 +24,7 @@ const {
   formatQuantSummaryForCopy,
   humanizeError,
 } = await import('../src/operation-summary.ts');
-const { archivedMaster, formatVolumeLabel } = await import('../src/types.ts');
+const { archivedMaster, drive, formatVolumeLabel } = await import('../src/types.ts');
 
 test('Archived quantization selects a complete master before quants and skips projectors', () => {
   const weight = (relPath, byteLen) => ({format:'GGUF', relPath, byteLen});
@@ -135,6 +135,10 @@ test('Copy Results formats accurate archive/restore/quant/download summaries wit
 });
 
 test('Platform volume labels, duration formatting, and humanized errors', () => {
+  const mounts = {'/': {}, '/mnt/ssd': {}, '/mnt/ssd/other': {}};
+  assert.equal(drive('/mnt/ssd/other/model.gguf', mounts), '/mnt/ssd/other');
+  assert.equal(drive('/mnt/ssd2', mounts), '/');
+  assert.equal(drive('/mnt/SSD', mounts), '/');
   assert.equal(formatVolumeLabel('D:'), 'D: Drive');
   assert.equal(formatVolumeLabel('C:'), 'C: Drive');
   assert.equal(formatVolumeLabel('Macintosh HD'), 'Macintosh HD');

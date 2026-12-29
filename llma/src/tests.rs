@@ -349,6 +349,13 @@ fn packstore_base_abliterated_dedup_delta_safe_delete_and_cold_export() {
     store.delete_model("base-model").unwrap();
 
     let restore_dir = tmp.0.join("restored");
+    #[cfg(target_os = "linux")]
+    {
+        let alias = tmp.0.join("alias");
+        std::os::unix::fs::symlink(&tmp.0, &alias).unwrap();
+        assert!(store.restore_model("ablit-model", alias.join("escape"), false, None, |_| {}).is_err());
+        assert!(!tmp.0.join("escape").exists());
+    }
     store
         .restore_model("ablit-model", &restore_dir, false, None, |_| {})
         .unwrap();

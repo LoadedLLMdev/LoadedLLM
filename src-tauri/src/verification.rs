@@ -248,6 +248,51 @@ fn bounds_structured_json_and_preserves_normal_escaping() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn linux_case_distinct_roots_survive_rescan_and_reopen() {
+    let temp = TestDirectory::new();
+    let data = temp.0.join("data");
+    let roots = [temp.0.join("Models"), temp.0.join("models")];
+    for root in &roots {
+        fs::create_dir(root).unwrap();
+        gguf(&root.join("model.gguf"), "model");
+    }
+    let lib = Library::open(data.clone()).unwrap();
+    assert_eq!(lib.add_roots(roots.to_vec()).unwrap(), 2);
+    wait_for(|| std::sync::Arc::strong_count(&lib) == 1);
+    lib.scan_now().unwrap();
+    drop(lib);
+    let reopened = Library::open(data).unwrap();
+    let inner = reopened.inner.lock().unwrap();
+    for root in &roots {
+        assert!(inner.catalog.files.contains_key(&path_key(&root.join("model.gguf"))));
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn linux_rejects_special_files_and_swapped_staging_entries() {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+    let temp = TestDirectory::new();
+    let dir = Directory::open(&temp.0).unwrap();
+    let _socket = UnixListener::bind(temp.0.join("socket")).unwrap();
+    assert!(dir.file(OsStr::new("socket"), FileAccess::Read).is_err());
+    symlink(&temp.0, temp.0.join("alias")).unwrap();
+    assert!(Directory::open(&temp.0.join("alias")).is_err());
+    let stage = OsStr::new("stage");
+    let handle = dir.file(stage, FileAccess::CreateStage).unwrap();
+    fs::rename(temp.0.join(stage), temp.0.join("moved")).unwrap();
+    let other = temp.0.join("other");
+    fs::write(&other, b"preserve").unwrap();
+    symlink(&other, temp.0.join(stage)).unwrap();
+    assert!(dir.file(stage, FileAccess::ResumeStage).is_err());
+    assert!(dir.delete_file(&handle, stage).is_err());
+    assert!(dir.publish_file(&handle, stage, OsStr::new("final")).is_err());
+    assert_eq!(fs::read(other).unwrap(), b"preserve");
+    assert!(!temp.0.join("final").exists());
+}
+
+#[test]
 fn exclusive_staging_refuses_hardlinks_and_existing_destinations() {
     let temp = TestDirectory::new();
     let dir = Directory::open(&temp.0).unwrap();

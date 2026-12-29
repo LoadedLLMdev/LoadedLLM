@@ -42,7 +42,7 @@ try {
     $sig = (Get-Content "$path.sig" -Raw).Trim()
     $comment = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sig))
     if ($comment -notmatch "(?m)^trusted comment:(?:.*\s)version:$([regex]::Escape($version))(?:\s|$)") { throw 'Missing signed app version.' }
-    foreach ($platform in @('darwin-aarch64','windows-x86_64')) {
+    foreach ($platform in @('darwin-aarch64','windows-x86_64','linux-x86_64')) {
         $feed.platforms[$platform] = @{signature=$sig; url=$url}
     }
 } finally {

@@ -280,7 +280,23 @@ fn non_replacing_publish(src: &Path, dst: &Path) -> io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let from = CString::new(src.as_os_str().as_bytes())?;
+        let to = CString::new(dst.as_os_str().as_bytes())?;
+        // Publish a complete restore in one operation, even if another writer
+        // creates the destination between preflight and this call.
+        if unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE,
+            )
+        } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         fs::hard_link(src, dst)?;
         let _ = fs::remove_file(src);
@@ -3169,6 +3185,15 @@ impl PackStore {
         let _shared = self.lock_shared()?;
         let manifest = self.load_manifest(model_id)?;
         let dest_dir = dest_dir.as_ref();
+        // On Linux, checking just the leaf misses a symlink in an ancestor
+        // when restoring to a new subdirectory below an existing folder.
+        #[cfg(target_os = "linux")]
+        {
+            let absolute = std::path::absolute(dest_dir)?;
+            let relative = absolute.strip_prefix("/").map_err(io::Error::other)?;
+            create_dir_no_symlink(Path::new("/"), relative)?;
+        }
+        #[cfg(not(target_os = "linux"))]
         match fs::symlink_metadata(dest_dir) {
             Ok(meta) => {
                 if linked(&meta) || !meta.is_dir() {

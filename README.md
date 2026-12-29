@@ -6,7 +6,7 @@
 
 **Keep more models. Use less storage.**
 
-A free, open-source desktop app for lossless compression, offline quantization, downloads, and model management on Windows x64 and Apple Silicon Macs.
+A free, open-source desktop app for lossless compression, offline quantization, downloads, and model management on Windows x64, Apple Silicon Macs and Linux x64 (Ubuntu 24.04).
 
 [Install with an agent](#install-with-an-agent) · [Storage results](#storage-results) · [Using LoadedLLM](#using-loadedllm) · [Privacy](#privacy) · [MIT license](LICENSE) · [Release notes](RELEASE_NOTES.md)
 
@@ -44,20 +44,29 @@ Public builds are compiled on your machine. Give the prompt below to a coding ag
 ### Build and open
 
 ```text
+Detect my OS and native CPU architecture. Support Windows x64, Apple Silicon macOS
+and Ubuntu 24.04 x86_64. Check /etc/os-release and uname -m on Linux.
+Stop and tell me if the platform is unsupported.
 Find the latest stable release of https://github.com/LoadedLLMdev/LoadedLLM.
 If none exists, stop and tell me. Do not substitute a prerelease or the main branch.
 Download the attached LoadedLLM-v<version>-source.zip and SHA256SUMS.txt.
 Verify the ZIP's SHA-256 before extracting to a new folder. Stop if either asset is
 missing or the hash differs. Use the named asset, not the automatic GitHub archive.
-Check the platform requirements in the README and ask before installing anything missing.
 Review the build scripts and installation hooks first. Stop and tell me if anything
 looks suspicious or a security tool raises a warning. Keep security protections on.
 
-Run node scripts/build-source.mjs from the extracted folder.
-Copy the resulting loadedllm.exe or LoadedLLM.app to a writable per-user app
-folder. Keep the development tools installed for future updates.
+Check the README inside the verified ZIP for platform support and prerequisites.
+Include the listed native packages on Ubuntu. Stop if the release lacks platform support.
+Ask before installing missing tools or packages.
+Run node scripts/build-source.mjs from the extracted folder as my regular user.
+Stop on any build or verification failure. Follow only the matching platform step.
+Create the destination folder if needed. Ask before replacing an existing installation.
+- Windows x64: copy src-tauri/target/release/loadedllm.exe to %LOCALAPPDATA%\Programs\LoadedLLM\
+- Apple Silicon: copy the entire src-tauri/target/release/bundle/macos/LoadedLLM.app to ~/Applications/
+- Ubuntu x64: install -Dm755 src-tauri/target/release/loadedllm "$HOME/.local/bin/loadedllm"
+Keep the build tools installed for future updates.
 
-Open the locally built app and tell me where it is.
+Ask before opening the installed app. Tell me where it is.
 ```
 
 <details>
@@ -66,6 +75,9 @@ Open the locally built app and tell me where it is.
 Use this instead of the standard prompt for a deeper review before any project code runs. It takes more time. A matching checksum alone cannot establish that the code is safe.
 
 ```text
+Detect my OS and native CPU architecture. Support Windows x64, Apple Silicon macOS
+and Ubuntu 24.04 x86_64. Check /etc/os-release and uname -m on Linux.
+Stop and tell me if the platform is unsupported.
 Find the latest stable release of https://github.com/LoadedLLMdev/LoadedLLM.
 If none exists, stop and tell me. Do not substitute a prerelease or the main branch.
 Download the attached LoadedLLM-v<version>-source.zip and SHA256SUMS.txt.
@@ -82,14 +94,20 @@ Show me the evidence, including file paths and line numbers where available.
 If you cannot complete the review, explain the gaps and wait for my decision.
 Distinguish confirmed findings from suspicions. A clean review cannot prove safety.
 
-If the review finds no serious concerns, check the prerequisites for my platform
-and ask before installing missing tools. Run node scripts/build-source.mjs from the extracted folder.
-Copy the resulting loadedllm.exe or LoadedLLM.app to a writable per-user app
-folder. Keep the development tools installed for future updates.
+Check the README inside the verified ZIP for platform support and prerequisites.
+Include the listed native packages on Ubuntu. Stop if the release lacks platform support.
+Ask before installing missing tools or packages.
+Run node scripts/build-source.mjs from the extracted folder as my regular user.
+Stop on any build or verification failure. Follow only the matching platform step.
+Create the destination folder if needed. Ask before replacing an existing installation.
+- Windows x64: copy src-tauri/target/release/loadedllm.exe to %LOCALAPPDATA%\Programs\LoadedLLM\
+- Apple Silicon: copy the entire src-tauri/target/release/bundle/macos/LoadedLLM.app to ~/Applications/
+- Ubuntu x64: install -Dm755 src-tauri/target/release/loadedllm "$HOME/.local/bin/loadedllm"
+Keep the build tools installed for future updates.
 
 Scan the result with available security tools. Keep security protections on.
 If a check fails, is unavailable or raises a warning, stop and tell me.
-Otherwise open the app and summarize what you checked and where the app is.
+Otherwise ask before opening the installed app. Summarize the checks and install location.
 ```
 
 </details>
@@ -103,12 +121,42 @@ Otherwise open the app and summarize what you checked and where the app is.
 | :--- | :--- | :--- |
 | Windows x64 | MSVC Desktop C++ Build Tools, Windows SDK, WebView2 | `%LOCALAPPDATA%\Programs\LoadedLLM` |
 | Apple Silicon Mac | Xcode Command Line Tools | `~/Applications` |
+| Linux x64 · Ubuntu 24.04 | GTK 3, WebKitGTK 4.1, libsecret and the tools below | `~/.local/bin/loadedllm` |
 
-Both platforms need Node.js 22.13+ with npm and stable Rust. Keep Node and Cargo on the app's PATH for updates. On macOS, the updater also checks standard Homebrew and rustup paths.
+All platforms need Node.js 22.13+ with npm and stable Rust. Keep Node and Cargo on the app's PATH for updates. On macOS, the updater also checks standard Homebrew and rustup paths.
 
-For manual installation, verify the named ZIP against SHA256SUMS.txt and extract it into a new directory. From that directory run `node scripts/build-source.mjs`. Copy `src-tauri/target/release/loadedllm.exe` or `src-tauri/target/release/bundle/macos/LoadedLLM.app` to the suggested destination.
+For manual installation, verify the named ZIP against SHA256SUMS.txt and extract it into a new directory. From that directory run `node scripts/build-source.mjs`. Copy `src-tauri/target/release/loadedllm.exe` on Windows or `src-tauri/target/release/bundle/macos/LoadedLLM.app` on macOS to the suggested destination.
+
+#### Ubuntu 24.04 x64
+
+Use a desktop session. Check `node -v`, `npm -v`, `rustc -V` and `cargo -V` first. Ubuntu’s default Node.js may be too old. Install the native dependencies before building.
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev xdg-utils libgomp1
+```
+
+For gated models, use an unlocked Secret Service provider such as GNOME Keyring on your desktop session bus. If needed, install `gnome-keyring` and sign out and back in. Token storage has no plaintext fallback.
+
+From the verified source directory, run the following as your regular user for a new installation. Back up an existing executable before replacing it.
+
+```sh
+node scripts/build-source.mjs
+install -Dm755 src-tauri/target/release/loadedllm "$HOME/.local/bin/loadedllm"
+"$HOME/.local/bin/loadedllm"
+```
+
+The native executable includes the UI and uses system libraries. Keep the runtime libraries installed. No development server is required. Source updates need a writable installation folder, build tools on PATH and space to build. The private binary beta is limited to Windows and macOS.
+
+**Linux limitations** — Ubuntu 24.04 x86-64 was tested under Xvfb. Other distributions, ARM, Wayland, physical GPUs and large-model workloads remain unverified. Use local filesystems with advisory locks and atomic no-overwrite renames. Avoid symlinks and hard-linked model files. Close other writers before changing a library. Quantization runs a verified CPU helper from the app data directory, which must allow execution and have a path without colon, semicolon or dollar-sign characters.
 
 </details>
+
+## Platform notes
+
+- **Windows x64** requires WebView2. Local builds are unsigned. Keep Defender enabled and stop if a scan flags a file. Previous local builds triggered Bearfoos alerts. Independent rebuilds passed targeted scans, but the quarantined copies remain unverified.
+- **Apple Silicon** builds use local ad hoc signing. The app is not notarized. Keep Gatekeeper enabled. Intel Macs are outside the tested targets.
+- **Ubuntu 24.04 x64** uses GTK 3 through Tauri. Its Rust bindings depend on `glib` 0.18.5, affected by [RUSTSEC-2024-0429](https://rustsec.org/advisories/RUSTSEC-2024-0429.html). The advisory covers unsound string-array iteration in `VariantStrIter`. Review found no direct use by LoadedLLM. Exposure through dependencies has not been ruled out. The fix requires `glib` 0.20 or later and a compatible GTK dependency chain. The build also uses the [unmaintained proc-macro-error 1.0.4](https://rustsec.org/advisories/RUSTSEC-2024-0370.html). See the Ubuntu instructions above for desktop and filesystem limitations.
 
 ## Using LoadedLLM
 
@@ -129,7 +177,7 @@ LoadedLLM indexes GGUF, SafeTensors and ONNX files in place.
 
 Open **Discover** to choose files from a Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.
 
-Binary weights require a published SHA-256 at the pinned revision. Other files up to 4 MiB can use a published Git blob ID. The limits are 256 GiB per file, 512 files per batch and 1,024 pending files. For gated models, accept the publisher’s terms on Hugging Face and save a read token in Settings. LoadedLLM uses Windows Credential Manager or macOS Keychain.
+Binary weights require a published SHA-256 at the pinned revision. Other files up to 4 MiB can use a published Git blob ID. The limits are 256 GiB per file, 512 files per batch and 1,024 pending files. For gated models, accept the publisher’s terms on Hugging Face and save a read token in Settings. LoadedLLM uses Windows Credential Manager, macOS Keychain or Linux Secret Service.
 
 Pause before disconnecting a drive. Resume checks the pinned file and saved checkpoints. A digest mismatch requires a fresh transfer. If a destination contains different data, choose another folder or move the conflicting file yourself.
 
@@ -154,7 +202,7 @@ Use a complete F16, BF16 or F32 GGUF for best quality. Quantization creates a se
 - Automatic Hugging Face lookup is off by default, including for existing libraries. If you enable it in Settings, LoadedLLM can send an embedded Hugging Face repository ID or search using a filename or parent folder name. Local file hashes and contents stay on the device.
 - **Work offline** pauses downloads and stops new online operations. With automatic lookup off you can still request downloads and search Discover while online. For network errors check HTTPS access, proxy settings and repository permissions.
 - JSON metadata exports can contain local identifiers and cached model information. Imports merge metadata without granting access to more folders. Back up model files separately.
-- Local app data lives under `%LOCALAPPDATA%/app.loadedllm.library` on Windows and `~/Library/Application Support/app.loadedllm.library` on macOS.
+- Local app data lives under `%LOCALAPPDATA%/app.loadedllm.library` on Windows, `~/Library/Application Support/app.loadedllm.library` on macOS and `$XDG_DATA_HOME/app.loadedllm.library` on Linux (normally `~/.local/share/app.loadedllm.library`).
 - If another instance is open, return to that window or let it finish closing. If an update fails, check the reported tool, network or disk issue. A fresh source build in a separate folder shows full compiler diagnostics. Redact private paths and credentials before sharing logs.
 
 ## App updates
@@ -180,14 +228,14 @@ cargo test --locked --manifest-path llma/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-For release verification, also run both commands below. Set `LOADEDLLM_TEST_ZIP` to the absolute path of the named source ZIP. Set `LOADEDLLM_PACKAGE_FIXTURES` to a directory containing the Windows x64 CPU ZIP and macOS ARM64 tar archive pinned in `src-tauri/src/quant_package.rs`. The first command compiles the ZIP in a temporary directory. The second uses an isolated native credential, checks both tool archives, runs the native quantizer on synthetic data and downloads a small public model from Hugging Face.
+For release verification, also run both commands below. Set `LOADEDLLM_TEST_ZIP` to the absolute path of the named source ZIP. Set `LOADEDLLM_PACKAGE_FIXTURES` to a directory containing the Windows x64 CPU ZIP and macOS ARM64 tar archive pinned in `src-tauri/src/quant_package.rs`. On Linux also include the pinned Ubuntu x64 tar archive and run with an unlocked test keyring. The first command compiles the ZIP in a temporary directory. The second uses an isolated native credential, checks both tool archives, runs the native quantizer on synthetic data and downloads a small public model from Hugging Face.
 
 ```sh
 cargo test --locked --manifest-path src-tauri/Cargo.toml source_package_build -- --ignored --nocapture
 cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --exact credentials::tests::isolated_native_store_roundtrip quant_package::tests::official_archives_unpack_without_running_tools quantize::native_quantizer_roundtrip transfers::tests::public_hub_verified_download --test-threads=1
 ```
 
-For 1.0.0, expect 63 default tests, one source build and four integration tests. The lock test starts its own helper subprocess. Count the parent test once.
+For 1.0.0, expect 63 default tests on Windows and 65 on macOS or Linux, one source build and four integration tests. The lock test starts its own helper subprocess. Count the parent test once.
 
 The command `cargo run --release --locked --manifest-path llma/Cargo.toml -- bench --size-mb 16` uses synthetic weights. To measure real savings, archive a disposable copy into an empty store, restore into a fresh directory and compare every SHA-256. Record model revision, mode, physical store bytes, drive, hardware and elapsed time. Measure shared variants separately.
 
@@ -197,9 +245,9 @@ Generate a standalone HTML preview with `npm run preview:html`. Production build
 
 ### Publishing updates (repository checkout only)
 
-A push to `main` runs checks. Public source releases use version tags. To publish private binaries, run **Private beta** manually from `main` in GitHub Actions after reviewing the target platform notices and permissions.
+A push to `main` runs checks. Confirm **Ubuntu native verification** passed for the release commit before tagging. Public source releases use version tags. To publish private binaries, run **Private beta** manually from `main` in GitHub Actions after reviewing the target platform notices and permissions.
 
-Keep the stable private signing key and a secure backup outside Git. Bump the version in Tauri, package manifests and lockfiles. Only push a matching `vX.Y.Z` tag when ready for public distribution. CI checks both native builds before attaching the source ZIP and checksum to a GitHub release. Review the release and test it before offering it in the app.
+Keep the stable private signing key and a secure backup outside Git. Bump the version in Tauri, package manifests and lockfiles. Only push a matching `vX.Y.Z` tag when ready for public distribution. CI checks Windows and macOS builds before attaching the source ZIP and checksum to a GitHub release. Review the release and test it before offering it in the app.
 
 On the signing machine, use PowerShell 7.4 or later at the tagged commit. Use the ZIP digest printed by the trusted release job.
 

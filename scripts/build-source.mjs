@@ -7,11 +7,19 @@ import { fileURLToPath } from 'node:url';
 
 const cwd = fileURLToPath(new URL('../',import.meta.url));
 const windows = process.platform === 'win32';
-if (!windows && process.platform !== 'darwin') throw new Error('Requires Windows or macOS');
+const mac = process.platform === 'darwin';
+const linux = process.platform === 'linux' && process.arch === 'x64';
+if (!windows && !mac && !linux) throw new Error('Requires Windows, macOS or Linux x64');
+if (linux) {
+  const required = ['webkit2gtk-4.1', 'gtk+-3.0', 'libsecret-1'];
+  const check = spawnSync('pkg-config', ['--print-errors', '--exists', ...required], {stdio:'inherit'});
+  if (check.status !== 0) throw new Error('Install pkg-config, libwebkit2gtk-4.1-dev and libsecret-1-dev. See the Ubuntu requirements in README.md.');
+}
 const bin = dirname(process.execPath);
 const npm = [join(bin,'node_modules/npm/bin/npm-cli.js'),
   resolve(bin,'../lib/node_modules/npm/bin/npm-cli.js'),
-  resolve(bin,'../libexec/lib/node_modules/npm/bin/npm-cli.js')].find(existsSync);
+  resolve(bin,'../libexec/lib/node_modules/npm/bin/npm-cli.js'),
+  ...(linux ? [resolve(bin,'../share/nodejs/npm/bin/npm-cli.js')] : [])].find(existsSync);
 if (!npm) throw new Error('Install Node.js with npm');
 
 const cliArgs = new Set(process.argv.slice(2));
@@ -27,7 +35,7 @@ for (const key of Object.keys(env)) {
 }
 env.CARGO_ENCODED_RUSTFLAGS = privacyFlags(env);
 delete env.RUSTFLAGS;
-if (!windows) env.APPLE_SIGNING_IDENTITY = '-';
+if (mac) env.APPLE_SIGNING_IDENTITY = '-';
 function run(args) {
   const result = spawnSync(process.execPath,args,{cwd,env,stdio:'inherit',windowsHide:true});
   if (result.error) throw result.error;
@@ -38,7 +46,7 @@ if (!skipNpmCi) {
 }
 const cargoExtra = ['--locked', ...(offline ? ['--offline'] : [])];
 run(['node_modules/@tauri-apps/cli/tauri.js','build',
-  ...(windows ? ['--no-bundle'] : ['--bundles','app']),'--ci','--',...cargoExtra]);
+  ...(mac ? ['--bundles','app'] : ['--no-bundle']),'--ci','--',...cargoExtra]);
 const release = join(env.CARGO_TARGET_DIR, 'release');
 run(['scripts/verify-distribution.mjs', join(release, windows
-  ? 'loadedllm.exe' : 'bundle/macos/LoadedLLM.app/Contents/MacOS/loadedllm')]);
+  ? 'loadedllm.exe' : linux ? 'loadedllm' : 'bundle/macos/LoadedLLM.app/Contents/MacOS/loadedllm')]);

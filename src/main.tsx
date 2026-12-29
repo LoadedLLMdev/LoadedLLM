@@ -334,13 +334,13 @@ function App() {
   const activeModel = libraryPage && selected ? matches.find(model => model.id === selected) : undefined;
   const [selectedDrive, setSelectedDrive] = useState(() => localStorage.getItem('drive') || '');
   useEffect(() => { if (selectedDrive) localStorage.setItem('drive', selectedDrive); }, [selectedDrive]);
-  const volumes = [...new Set(catalog.roots.map(root => drive(root.path)))];
+  const volumes = [...new Set(catalog.roots.map(root => drive(root.path, catalog.drives)))];
   if (archiveOverview?.summary.totalPhysicalBytes) {
-    const archiveDrive = drive(archiveOverview.storePath);
+    const archiveDrive = drive(archiveOverview.storePath, catalog.drives);
     if (!volumes.includes(archiveDrive)) volumes.push(archiveDrive);
   }
   const driveName = volumes.includes(selectedDrive) ? selectedDrive : volumes[0] || '';
-  const indexedSize = catalog.files.filter(file => drive(file.path) === driveName).reduce((sum, file) => sum + file.size, 0);
+  const indexedSize = catalog.files.filter(file => drive(file.path, catalog.drives) === driveName).reduce((sum, file) => sum + file.size, 0);
   const driveInfo = driveName && catalog.drives?.[driveName];
   const driveRatio = driveInfo && driveInfo.total > 0 ? 100 * (driveInfo.total - driveInfo.free) / driveInfo.total : 0;
 

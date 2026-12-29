@@ -192,6 +192,8 @@ fn build(dir: &Path, progress: &Channel<u8>) -> Result<PathBuf> {
     let release = dir.join("src-tauri/target/release");
     let output = if cfg!(windows) {
         release.join("loadedllm.exe")
+    } else if cfg!(target_os = "linux") {
+        release.join("loadedllm")
     } else {
         release.join("bundle/macos/LoadedLLM.app")
     };
@@ -200,7 +202,7 @@ fn build(dir: &Path, progress: &Channel<u8>) -> Result<PathBuf> {
 }
 
 fn validate(output: &Path) -> Result<()> {
-    let file = if cfg!(windows) {
+    let file = if !cfg!(target_os = "macos") {
         output.to_owned()
     } else {
         output.join("Contents/MacOS/loadedllm")
@@ -212,6 +214,13 @@ fn validate(output: &Path) -> Result<()> {
             .is_symlink()
     {
         return Err("Build did not produce a native application.".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.metadata().map_err(|e| e.to_string())?.permissions().mode() & 0o100 == 0 {
+            return Err("The built Linux application is not executable.".into());
+        }
     }
     #[cfg(target_os = "macos")]
     if !Command::new("/usr/bin/codesign")
@@ -316,7 +325,19 @@ pub(crate) fn cleanup_old_backups() {
     let _ = cleanup_old_backups_in(parent, name);
 }
 
+// Keep the old inode reachable and atomically switch the executable path.
+// hard_link also refuses an existing backup, including a dangling symlink.
+#[cfg(target_os = "linux")]
+fn replace(current: &Path, staged: &Path, backup: &Path) -> Result<()> {
+    if !staged.is_file() {
+        return Err("Cannot stage update.".into());
+    }
+    fs::hard_link(current, backup).map_err(|_| "Cannot create a previous version backup.")?;
+    fs::rename(staged, current).map_err(|_| "Cannot replace the executable. The existing app is unchanged.".into())
+}
+
 // Rename only within one filesystem. Keep the previous application for recovery.
+#[cfg(not(target_os = "linux"))]
 fn replace(current: &Path, staged: &Path, backup: &Path) -> Result<()> {
     if !staged.exists() || backup.try_exists().unwrap_or(true) {
         return Err("Cannot stage update.".into());
@@ -499,7 +520,26 @@ mod tests {
         let src = tempfile::tempdir().unwrap();
         unpack(&zip, src.path(), env!("CARGO_PKG_VERSION")).unwrap();
         if env::var_os("LOADEDLLM_TEST_UNPACK_ONLY").is_none() {
-            build(src.path(), &Channel::new(|_| Ok(()))).unwrap();
+            let output = build(src.path(), &Channel::new(|_| Ok(()))).unwrap();
+            // Exercise the README's per-user copy in a disposable location.
+            let home = tempfile::tempdir().unwrap();
+            #[cfg(windows)]
+            let installed = home.path().join("Programs/LoadedLLM/loadedllm.exe");
+            #[cfg(target_os = "macos")]
+            let installed = home.path().join("Applications/LoadedLLM.app");
+            #[cfg(target_os = "linux")]
+            let installed = home.path().join(".local/bin/loadedllm");
+            assert_eq!(output.file_name(), installed.file_name());
+            fs::create_dir_all(installed.parent().unwrap()).unwrap();
+            #[cfg(windows)]
+            fs::copy(output, &installed).unwrap();
+            #[cfg(target_os = "macos")]
+            assert!(Command::new("/usr/bin/ditto").arg(output).arg(&installed).status().unwrap().success());
+            #[cfg(target_os = "linux")]
+            assert!(Command::new("install").arg("-Dm755").arg(output).arg(&installed).status().unwrap().success());
+            drop(src);
+            validate(&installed).unwrap();
+            eprintln!("Verified standalone install of {}", installed.file_name().unwrap().to_string_lossy());
         }
     }
 }

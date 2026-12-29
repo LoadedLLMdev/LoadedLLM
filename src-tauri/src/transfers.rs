@@ -438,6 +438,8 @@ fn remove_recovery(data_dir: &Path, job_id: &str) {
 }
 
 pub fn validate_segment(name: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    secure_fs::validate_portable_segment(name).map_err(|error| error.to_string())?;
     secure_fs::validate_segment(OsStr::new(name)).map_err(|error| error.to_string())
 }
 

@@ -76,7 +76,6 @@ fn platform_package_name() -> Result<&'static str, String> {
 }
 
 fn package_url(version: &str) -> Result<String, String> {
-    platform_package_name()?;
     if !regex::Regex::new(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
         .unwrap()
         .is_match(version)
@@ -95,7 +94,7 @@ const BETA_REPO: Option<&str> = option_env!("LOADEDLLM_BETA_REPO");
 
 #[tauri::command]
 pub fn beta_supported() -> bool {
-    BETA_KEY.is_some() && BETA_REPO.is_some()
+    !cfg!(target_os = "linux") && BETA_KEY.is_some() && BETA_REPO.is_some()
 }
 
 fn beta_api() -> Result<String, String> {
@@ -358,8 +357,8 @@ pub async fn check_update(
     .await
 }
 
-#[cfg(windows)]
-fn win_reopen(app: &AppHandle, exe: &std::path::Path) -> Result<(), String> {
+#[cfg(any(windows, target_os = "linux"))]
+fn reopen_executable(app: &AppHandle, exe: &std::path::Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
     // Spawn the newly installed executable with `--wait-pid` so it waits natively for
     // this process to exit and release `library.lock` before opening the library.
@@ -497,16 +496,10 @@ pub async fn install_update(
                 .map_err(|_| "Source signature or signed version is invalid.")?;
             let installed =
                 crate::source_update::install(&data, &version, &progress, || check_jobs(&lib, true))?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             {
-                win_reopen(&app, &installed)?;
+                reopen_executable(&app, &installed)?;
                 updating_guard.reset_on_drop = false;
-            }
-            #[cfg(all(not(target_os = "macos"), not(windows)))]
-            {
-                let _ = installed;
-                updating_guard.reset_on_drop = false;
-                app.restart();
             }
         } else {
             #[cfg(target_os = "macos")]
@@ -541,7 +534,6 @@ mod tests {
     fn stable_uses_only_versioned_source_assets() {
         assert!(package_url("../beta").is_err());
         assert!(package_url("0.2.0-1").is_err());
-        #[cfg(any(windows, target_os = "macos"))]
         assert_eq!(package_url("1.0.0").unwrap(), "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v1.0.0/LoadedLLM-v1.0.0-source.zip");
         assert_eq!(package_url("0.2.0").unwrap(),"https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v0.2.0/LoadedLLM-v0.2.0-source.zip");
     }

@@ -1370,6 +1370,15 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
                 cmd.env(var, val);
             }
         }
+        // Only load the matching shared libraries from this verified extraction.
+        #[cfg(target_os = "linux")]
+        {
+            if tools.path().as_os_str().as_encoded_bytes().iter().any(|b| matches!(b, b':' | b';' | b'$')) {
+                fail("The Linux app data path cannot contain :, ; or $ for quantization.".into(), false);
+                return;
+            }
+            cmd.env("LD_LIBRARY_PATH", tools.path());
+        }
         cmd.current_dir(tools.path());
         #[cfg(windows)]
         {

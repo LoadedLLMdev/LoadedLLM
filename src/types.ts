@@ -239,7 +239,7 @@ export interface Transfer {
   error?: string | null;
 }
 
-export const transferGroupKey = (job: Transfer) => JSON.stringify([job.repo.toLowerCase(), job.root.toLowerCase()]);
+export const transferGroupKey = (job: Transfer) => JSON.stringify([job.repo.toLowerCase(), isLinuxPlatform() ? job.root : job.root.toLowerCase()]);
 export const isActiveTransfer = (job: Transfer) => job.state === 'running' || job.state === 'queued';
 
 export interface Variant {
@@ -276,7 +276,12 @@ export function isMacPlatform(): boolean {
   return typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent || '');
 }
 
+function isLinuxPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform || navigator.userAgent || '');
+}
+
 export function revealLabel(): string {
+  if (isLinuxPlatform()) return 'Show in file manager';
   return isMacPlatform() ? 'Reveal in Finder' : 'Show in Explorer';
 }
 
@@ -312,10 +317,19 @@ export function localPath(path: string) {
   return path.startsWith(prefix) ? path.slice(4) : path;
 }
 
-export function drive(path: string) {
+export function drive(path: string, drives?: Catalog['drives']) {
   const local = localPath(path);
   const win = local.match(/^[a-z]:/i)?.[0].toUpperCase() || local.match(/^\\\\[^\\]+\\[^\\]+/)?.[0];
   if (win) return win;
+  if (local.startsWith('/') && (isLinuxPlatform() || (drives && Object.keys(drives).some(key => key.startsWith('/'))))) {
+    // Match whole path components, starting with the most specific mount.
+    let parent = local;
+    while (parent) {
+      if (drives && Object.hasOwn(drives, parent)) return parent;
+      parent = parent.slice(0, parent.lastIndexOf('/'));
+    }
+    return '/';
+  }
   const macVol = local.match(/^\/Volumes\/([^/]+)/)?.[1];
   if (macVol) return macVol;
   if (local.startsWith('/')) return 'Macintosh HD';

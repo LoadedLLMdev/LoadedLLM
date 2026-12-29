@@ -35,10 +35,7 @@ fn is_lock_contention(error: &std::io::Error) -> bool {
     }
     #[cfg(unix)]
     {
-        if matches!(
-            error.raw_os_error(),
-            Some(libc::EWOULDBLOCK | libc::EAGAIN)
-        ) {
+        if error.raw_os_error().is_some_and(|code| code == libc::EWOULDBLOCK || code == libc::EAGAIN) {
             return true;
         }
     }
@@ -561,7 +558,7 @@ impl Library {
                 if let Some(root) = cat
                     .roots
                     .iter_mut()
-                    .find(|root| root.path.eq_ignore_ascii_case(&path))
+                    .find(|root| same_path(&root.path, &path))
                 {
                     if root.identity != Some(id) {
                         cat.files.retain(|_, file| file.root != root.path);

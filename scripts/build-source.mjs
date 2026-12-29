@@ -10,6 +10,11 @@ const windows = process.platform === 'win32';
 const mac = process.platform === 'darwin';
 const linux = process.platform === 'linux' && process.arch === 'x64';
 if (!windows && !mac && !linux) throw new Error('Requires Windows, macOS or Linux x64');
+if (linux) {
+  const required = ['webkit2gtk-4.1', 'gtk+-3.0', 'libsecret-1'];
+  const check = spawnSync('pkg-config', ['--print-errors', '--exists', ...required], {stdio:'inherit'});
+  if (check.status !== 0) throw new Error('Install pkg-config, libwebkit2gtk-4.1-dev and libsecret-1-dev. See the Ubuntu requirements in README.md.');
+}
 const bin = dirname(process.execPath);
 const npm = [join(bin,'node_modules/npm/bin/npm-cli.js'),
   resolve(bin,'../lib/node_modules/npm/bin/npm-cli.js'),

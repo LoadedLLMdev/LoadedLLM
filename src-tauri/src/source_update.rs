@@ -215,6 +215,13 @@ fn validate(output: &Path) -> Result<()> {
     {
         return Err("Build did not produce a native application.".into());
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.metadata().map_err(|e| e.to_string())?.permissions().mode() & 0o100 == 0 {
+            return Err("The built Linux application is not executable.".into());
+        }
+    }
     #[cfg(target_os = "macos")]
     if !Command::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict"])
@@ -318,7 +325,19 @@ pub(crate) fn cleanup_old_backups() {
     let _ = cleanup_old_backups_in(parent, name);
 }
 
+// Keep the old inode reachable and atomically switch the executable path.
+// hard_link also refuses an existing backup, including a dangling symlink.
+#[cfg(target_os = "linux")]
+fn replace(current: &Path, staged: &Path, backup: &Path) -> Result<()> {
+    if !staged.is_file() {
+        return Err("Cannot stage update.".into());
+    }
+    fs::hard_link(current, backup).map_err(|_| "Cannot create a previous version backup.")?;
+    fs::rename(staged, current).map_err(|_| "Cannot replace the executable. The existing app is unchanged.".into())
+}
+
 // Rename only within one filesystem. Keep the previous application for recovery.
+#[cfg(not(target_os = "linux"))]
 fn replace(current: &Path, staged: &Path, backup: &Path) -> Result<()> {
     if !staged.exists() || backup.try_exists().unwrap_or(true) {
         return Err("Cannot stage update.".into());

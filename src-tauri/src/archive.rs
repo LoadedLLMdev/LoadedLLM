@@ -823,7 +823,7 @@ pub(crate) fn resolve_restore_destination(
     let already_named = chosen
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case(&folder_name));
+        .is_some_and(|n| crate::model::same_path(n, &folder_name));
     if already_named {
         return chosen.to_path_buf();
     }
@@ -872,7 +872,7 @@ pub fn plan_restore(
     let effective_path = if let Some(custom) = custom_dir {
         let roots = library.inner.lock().unwrap().catalog.roots.clone();
         let is_root = roots.iter().any(|r| {
-            display_path(&r.path).eq_ignore_ascii_case(&display_path(&custom.to_string_lossy()))
+            crate::model::same_path(&display_path(&r.path), &display_path(&custom.to_string_lossy()))
         });
         resolve_restore_destination(custom, &manifest.title, &rel_paths, is_root)
     } else {

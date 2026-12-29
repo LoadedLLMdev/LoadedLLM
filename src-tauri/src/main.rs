@@ -291,7 +291,7 @@ async fn reveal_file(state: AppLibrary<'_>, path: String) -> Result<(), String> 
             let parent = std::path::Path::new(&target)
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("/"));
-            Command::new("xdg-open")
+            Command::new("/usr/bin/xdg-open")
                 .arg(parent)
                 .spawn()
                 .map_err(|e| e.to_string())?;

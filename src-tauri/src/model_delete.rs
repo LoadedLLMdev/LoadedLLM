@@ -203,7 +203,10 @@ mod tests {
         let mut changed = cat.clone();
         changed.files.get_mut(&side).unwrap().write_stamp += 1;
         assert!(remove(&mut changed, group, &files).is_err());
+        #[cfg(windows)]
         let lock = fs::File::open(&side).unwrap();
+        #[cfg(unix)]
+        let lock = scanner::checked_file(&cat.files[&side], secure_fs::FileAccess::Read).unwrap();
         assert!(remove(&mut cat, group, &files).is_err());
         assert!(Path::new(&main).exists());
         drop(lock);

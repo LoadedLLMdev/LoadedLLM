@@ -205,8 +205,9 @@ impl Scan<'_> {
             if entry.directory {
                 let path = dir.path().join(&entry.name);
                 if self.archive.is_some_and(|archive| {
-                    crate::model::display_path(&path.to_string_lossy())
-                        .eq_ignore_ascii_case(&archive.to_string_lossy())
+                    crate::model::same_path(
+                        &crate::model::display_path(&path.to_string_lossy()), &archive.to_string_lossy(),
+                    )
                 }) || entry.name.to_string_lossy().starts_with(".llma-quant-tmp-")
                 {
                     continue;
@@ -416,6 +417,12 @@ pub fn checked_file(record: &Record, access: FileAccess) -> io::Result<(Arc<Dire
         }
     }
     let file = directory.file(name, access)?;
+    // POSIX open alone does not exclude deletion. Cooperate with the exclusive
+    // lock taken by FileAccess::Delete for the lifetime of a verified reader.
+    #[cfg(unix)]
+    if matches!(access, FileAccess::Read) {
+        file.try_lock_shared().map_err(io::Error::from)?;
+    }
     let meta = file.metadata()?;
     if Some(file_id(&file)?) != record.file_id
         || meta.len() != record.size

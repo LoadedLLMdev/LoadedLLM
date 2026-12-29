@@ -13,11 +13,11 @@ interface Row {
   size: number;
 }
 
-function breakdown(models: Model[], volume: string, view: View) {
+function breakdown(models: Model[], volume: string, view: View, drives: Catalog['drives']) {
   const rows = new Map<string, Row>();
   for (const model of models) {
     for (const file of model.storageFiles) {
-      if (drive(file.path) !== volume) continue;
+      if (drive(file.path, drives) !== volume) continue;
       const key = view === 'Models' ? model.id : view === 'Folders'
         ? file.path.slice(0, Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\")) + 1) : model.facts.family || '';
       let row = rows.get(key);
@@ -59,13 +59,13 @@ export function Storage({catalog,models,archive,volumes,volume,onDrive,onAdd,onA
   const [view,setView] = useState<View>('Models');
   const [expanded,setExpanded] = useState<string>();
   const [limit,setLimit] = useState(50);
-  const rows = useMemo(()=>breakdown(models,volume,view),[models,volume,view]);
+  const rows = useMemo(()=>breakdown(models,volume,view,catalog.drives),[models,volume,view,catalog.drives]);
   const indexed = rows.reduce((sum,r)=>sum+r.size,0);
-  const archives = archive && drive(archive.storePath) === volume ? archive.summary.totalPhysicalBytes : 0;
+  const archives = archive && drive(archive.storePath, catalog.drives) === volume ? archive.summary.totalPhysicalBytes : 0;
   const disk = catalog.drives?.[volume];
   const used = disk && disk.total > 0 && disk.free <= disk.total ? disk.total-disk.free : null;
   const other = used !== null && used >= indexed+archives ? used-indexed-archives : null;
-  const stale = catalog.roots.some(r=>drive(r.path)===volume && r.issue);
+  const stale = catalog.roots.some(r=>drive(r.path, catalog.drives)===volume && r.issue);
   const segments = [
     {label:'Model library',size:indexed,kind:'models'},
     ...(archives ? [{label:'Archives',size:archives,kind:'archives'}] : []),

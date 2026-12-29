@@ -175,7 +175,26 @@ pub fn write_stamp(meta: &fs::Metadata) -> u64 {
     }
 }
 
+pub fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(target_os = "linux") { a == b } else { a.eq_ignore_ascii_case(b) }
+}
+
 pub fn drive_key(path: &str) -> String {
+    #[cfg(target_os = "linux")]
+    if path.starts_with('/') {
+        use std::os::unix::fs::MetadataExt;
+        // Discover the filesystem boundary for a selected root, including
+        // custom mount locations. Never send the machine's full mount table.
+        let mut mount = Path::new(path);
+        let mut device = None;
+        for ancestor in Path::new(path).ancestors() {
+            let Ok(meta) = fs::symlink_metadata(ancestor) else { continue };
+            if meta.is_symlink() || device.is_some_and(|dev| dev != meta.dev()) { break; }
+            device = Some(meta.dev());
+            mount = ancestor;
+        }
+        return mount.to_string_lossy().into_owned();
+    }
     let clean = display_path(path);
     let bytes = clean.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {

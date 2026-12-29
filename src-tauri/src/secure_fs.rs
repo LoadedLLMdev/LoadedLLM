@@ -1,3 +1,33 @@
+// Remote paths must remain safe when a library moves between operating systems.
+pub fn validate_portable_segment(s: &str) -> std::io::Result<()> {
+    let base = s
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        base.strip_prefix(prefix).is_some_and(|suffix| {
+            (suffix.len() == 1 && suffix.bytes().all(|b| b.is_ascii_digit()))
+                || matches!(suffix, "¹" | "²" | "³")
+        })
+    });
+    if s.is_empty()
+        || s.encode_utf16().count() > 255
+        || s.starts_with(' ')
+        || s.ends_with([' ', '.'])
+        || s.chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        || reserved
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Unsafe portable path component"));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[path = "secure_fs_unix.rs"]
 mod imp;
@@ -76,35 +106,7 @@ fn bad(message: &str) -> io::Error {
 }
 
 pub fn validate_segment(name: &OsStr) -> io::Result<()> {
-    let s = name
-        .to_str()
-        .ok_or_else(|| bad("Unsupported Windows file name"))?;
-    let base = s
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    let reserved = matches!(
-        base.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ["COM", "LPT"].iter().any(|prefix| {
-        base.strip_prefix(prefix).is_some_and(|suffix| {
-            (suffix.len() == 1 && suffix.bytes().all(|b| b.is_ascii_digit()))
-                || matches!(suffix, "¹" | "²" | "³")
-        })
-    });
-    if s.is_empty()
-        || s.encode_utf16().count() > 255
-        || s.starts_with(' ')
-        || s.ends_with([' ', '.'])
-        || s.chars()
-            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
-        || reserved
-    {
-        return Err(bad("Unsafe Windows path component"));
-    }
-    Ok(())
+    super::validate_portable_segment(name.to_str().ok_or_else(|| bad("Unsupported Windows file name"))?)
 }
 
 // A relative open accepts exactly one component and never traverses a reparse point.

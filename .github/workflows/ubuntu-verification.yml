@@ -53,13 +53,22 @@ jobs:
           .local/bin/loadedllm &
           app=$!
           trap 'kill "$app" 2>/dev/null || true' EXIT
+          skipped=false
           for attempt in {1..12}; do
             sleep 3
             kill -0 "$app"
             xdotool search --onlyvisible --name LoadedLLM >/dev/null || continue
             import -window root screen.png
-            tesseract screen.png stdout 2>/dev/null > ui.txt
-            if grep -Eiq 'Build your library|Choose a folder with local' ui.txt && grep -Eiq 'Offline settings|Add folder' ui.txt; then
+            tesseract screen.png ui 2>/dev/null txt tsv
+            if ! $skipped && grep -iq 'Choose a model folder' ui.txt; then
+              cat ui.txt
+              point=$(awk '$12 == "Skip" {print int($7+$9/2), int($8+$10/2); exit}' ui.tsv)
+              test -n "$point" || continue
+              xdotool mousemove $point click 1
+              skipped=true
+              continue
+            fi
+            if $skipped && grep -Eiq 'Build your library|Choose a folder with local' ui.txt && grep -Eiq 'Offline settings|Add folder' ui.txt; then
               cat ui.txt
               exit 0
             fi

@@ -1,0 +1,4 @@
+/AUDIT.md export-ignore
+/PHASE_*_REPORT.md export-ignore
+/.local-archive export-ignore
+/.verification export-ignore

@@ -396,7 +396,18 @@ fn align_up(pos: u64, align: u64) -> io::Result<u64> {
     }
 }
 
+/// Validate generated output without the lossless archiver's raw fallback.
+pub fn validate_quantized_gguf(file: &mut File) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    let len = file.metadata()?.len();
+    parse_gguf(file, len, true).map(|_| ())
+}
+
 fn parse_gguf_spans(file: &mut File, file_len: u64) -> io::Result<Vec<FileSpan>> {
+    parse_gguf(file, file_len, false)
+}
+
+fn parse_gguf(file: &mut File, file_len: u64, strict: bool) -> io::Result<Vec<FileSpan>> {
     let limit = file_len.min(MAX_HEADER_BYTES);
     let mut r = GgufReader::new(file, limit);
     let magic = r.read_fixed::<4>()?;
@@ -471,6 +482,9 @@ fn parse_gguf_spans(file: &mut File, file_len: u64) -> io::Result<Vec<FileSpan>>
     }
 
     let header_end = r.pos;
+    if strict && raw_tensors.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "No GGUF tensors"));
+    }
     if raw_tensors.is_empty() {
         return Ok(vec![FileSpan {
             offset: 0,
@@ -502,11 +516,17 @@ fn parse_gguf_spans(file: &mut File, file_len: u64) -> io::Result<Vec<FileSpan>>
             ));
         }
         let max_avail = next_start - start;
+        if strict && (max_avail == 0 || t.elements == 0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty GGUF tensor"));
+        }
         let byte_len = if let Some((blk_elems, blk_bytes)) = ggml_type_layout(t.ggml_type) {
             if t.elements % blk_elems == 0 {
                 let exact = (t.elements / blk_elems)
                     .checked_mul(blk_bytes)
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Size overflow"))?;
+                if strict && exact > max_avail {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Truncated GGUF tensor"));
+                }
                 if exact <= max_avail {
                     exact
                 } else {

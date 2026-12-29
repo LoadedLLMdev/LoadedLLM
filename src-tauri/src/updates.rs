@@ -132,7 +132,6 @@ fn manifest(token: Option<&str>) -> Result<serde_json::Value, String> {
     };
     let client = Client::builder()
         .https_only(true)
-        .no_proxy()
         .referer(false)
         .timeout(Duration::from_secs(20))
         .redirect(Policy::none())
@@ -200,24 +199,29 @@ fn beta_manifest(mut release: serde_json::Value, api: &str) -> Result<serde_json
 pub async fn set_beta_access(state: AppLibrary<'_>, token: String) -> Result<(), String> {
     let lib = Arc::clone(state.inner());
     background(move || {
-        beta_api()?;
-        let t = token.trim();
-        if !t.is_empty() {
-            ready(&lib, false)?;
-            if !t.starts_with("github_pat_")
-                || t.len() > 256
-                || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(
-                    "Use a fine-grained GitHub token with read-only Contents access.".into(),
-                );
+        let mut token = token;
+        let result = (|| {
+            beta_api()?;
+            let t = token.trim();
+            if !t.is_empty() {
+                ready(&lib, false)?;
+                if !t.starts_with("github_pat_")
+                    || t.len() > 256
+                    || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    return Err(
+                        "Use a fine-grained GitHub token with read-only Contents access.".into(),
+                    );
+                }
+                manifest(Some(t))?;
             }
-            manifest(Some(t))?;
-        }
-        let _cred_guard = BETA_CRED_LOCK
-            .lock()
-            .map_err(|_| "Credential lock poisoned.".to_owned())?;
-        crate::credentials::set_beta(t).map_err(String::from)
+            let _cred_guard = BETA_CRED_LOCK
+                .lock()
+                .map_err(|_| "Credential lock poisoned.".to_owned())?;
+            crate::credentials::set_beta(t).map_err(String::from)
+        })();
+        crate::credentials::wipe_string(&mut token);
+        result
     })
     .await
 }
@@ -278,7 +282,6 @@ fn public_beta_check(app: &AppHandle) -> Result<Option<String>, String> {
     let error = "Could not check beta builds on GitHub. Try again later.";
     let client = Client::builder()
         .https_only(true)
-        .no_proxy()
         .referer(false)
         .timeout(Duration::from_secs(15))
         .redirect(Policy::none())
@@ -355,6 +358,23 @@ pub async fn check_update(
     .await
 }
 
+#[cfg(windows)]
+fn win_reopen(app: &AppHandle, exe: &std::path::Path) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    // Spawn the newly installed executable with `--wait-pid` so it waits natively for
+    // this process to exit and release `library.lock` before opening the library.
+    Command::new(exe)
+        .arg("--wait-pid")
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Updated. Close and reopen LoadedLLM to start the new version.")?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn install_update(
     app: AppHandle,
@@ -371,14 +391,25 @@ pub async fn install_update(
             .try_lock()
             .map_err(|_| "An update is already running.")?;
         ready(&lib, true)?;
-        let token = install_access(beta)?;
-        let update = check(&app, &lib, token.as_deref())?
-            .filter(|u| u.version == version)
-            .ok_or("The release changed. Check again.")?;
+        let mut token = install_access(beta)?;
+        let update = match check(&app, &lib, token.as_deref()) {
+            Ok(Some(u)) if u.version == version => u,
+            Ok(_) => {
+                if let Some(ref mut t) = token {
+                    crate::credentials::wipe_string(t);
+                }
+                return Err("The release changed. Check again.".into());
+            }
+            Err(e) => {
+                if let Some(ref mut t) = token {
+                    crate::credentials::wipe_string(t);
+                }
+                return Err(e);
+            }
+        };
         const LIMIT: u64 = 128 * 1024 * 1024;
         let client = Client::builder()
             .https_only(true)
-            .no_proxy()
             .referer(false)
             .timeout(Duration::from_secs(300))
             .redirect(Policy::custom(move |attempt| {
@@ -404,9 +435,13 @@ pub async fn install_update(
             }))
             .build()
             .map_err(|e| e.to_string())?;
-        let mut response = request(&client, update.download_url.as_str(), token.as_deref())
+        let response_res = request(&client, update.download_url.as_str(), token.as_deref())
             .send()
-            .map_err(|_| "Update download failed.")?;
+            .map_err(|_| "Update download failed.".to_owned());
+        if let Some(ref mut t) = token {
+            crate::credentials::wipe_string(t);
+        }
+        let mut response = response_res?;
         if !response.status().is_success() || response.content_length().is_some_and(|n| n > LIMIT) {
             return Err("Update package is unavailable or too large.".into());
         }
@@ -433,15 +468,26 @@ pub async fn install_update(
                 }
             }
         }
-        ready(&lib, true)?;
-        struct UpdatingGuard;
+        struct UpdatingGuard {
+            reset_on_drop: bool,
+        }
         impl Drop for UpdatingGuard {
             fn drop(&mut self) {
-                UPDATING.store(false, Ordering::Release);
+                if self.reset_on_drop {
+                    UPDATING.store(false, Ordering::Release);
+                }
             }
         }
-        UPDATING.store(true, Ordering::Release);
-        let _updating_guard = UpdatingGuard;
+        if UPDATING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err("An update is already being installed.".into());
+        }
+        let mut updating_guard = UpdatingGuard {
+            reset_on_drop: true,
+        };
+        check_jobs(&lib, true)?;
         let _ = progress.send(100);
         #[cfg(target_os = "macos")]
         let bundle = mac::running_bundle()?;
@@ -449,9 +495,19 @@ pub async fn install_update(
             update
                 .verify(&data)
                 .map_err(|_| "Source signature or signed version is invalid.")?;
-            crate::source_update::install(&data, &version, &progress, || check_jobs(&lib, true))?;
-            #[cfg(not(target_os = "macos"))]
-            app.restart();
+            let installed =
+                crate::source_update::install(&data, &version, &progress, || check_jobs(&lib, true))?;
+            #[cfg(windows)]
+            {
+                win_reopen(&app, &installed)?;
+                updating_guard.reset_on_drop = false;
+            }
+            #[cfg(all(not(target_os = "macos"), not(windows)))]
+            {
+                let _ = installed;
+                updating_guard.reset_on_drop = false;
+                app.restart();
+            }
         } else {
             #[cfg(target_os = "macos")]
             {
@@ -466,7 +522,11 @@ pub async fn install_update(
                 .map_err(|e| format!("Cannot install update: {e}"))?;
         }
         #[cfg(target_os = "macos")]
-        mac::reopen(&app, &bundle)?;
+        {
+            mac::reopen(&app, &bundle)?;
+            updating_guard.reset_on_drop = false;
+        }
+        let _ = &updating_guard;
         Ok(())
     })
     .await
@@ -482,6 +542,7 @@ mod tests {
         assert!(package_url("../beta").is_err());
         assert!(package_url("0.2.0-1").is_err());
         #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(package_url("1.0.0").unwrap(), "https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v1.0.0/LoadedLLM-v1.0.0-source.zip");
         assert_eq!(package_url("0.2.0").unwrap(),"https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v0.2.0/LoadedLLM-v0.2.0-source.zip");
     }
 

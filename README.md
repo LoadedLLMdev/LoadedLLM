@@ -8,11 +8,10 @@
 
 A free, open-source desktop app for lossless compression, offline quantization, downloads, and model management on Windows x64 and Apple Silicon Macs.
 
-[Install with an agent](#install-with-an-agent) · [Storage results](#storage-results) · [Using LoadedLLM](#using-loadedllm) · [Privacy](#privacy) · [MIT license](LICENSE)
+[Install with an agent](#install-with-an-agent) · [Storage results](#storage-results) · [Using LoadedLLM](#using-loadedllm) · [Privacy](#privacy) · [MIT license](LICENSE) · [Release notes](RELEASE_NOTES.md)
 
 </div>
 
-<!-- Add the launch demo here when available. -->
 ![Example archive view showing Inkling 2 Mini reduced from 49.3 GB to 23.3 GB](docs/images/compression.png)
 
 ## Storage results
@@ -31,7 +30,7 @@ These are individual developer tests. Sizes are rounded. Savings depend on the w
 - **Offline quantization** lets you create a Q4 copy today and a different quant later from the same BF16 weights, without downloading them again.
 - **Model management** brings models from multiple drives into one library, where you can also find and download models from Hugging Face.
 
-![LoadedLLM library showing local models, quantizations and file sizes](docs/images/library.png)
+[LoadedLLM library showing local models, quantizations and file sizes](https://github.com/LoadedLLMdev/LoadedLLM/blob/604955f32f011501646597dcc3f401fd1a7c86bb/docs/images/library.png)
 
 <a id="agent-prompt"></a>
 
@@ -39,7 +38,7 @@ These are individual developer tests. Sizes are rounded. Savings depend on the w
 
 Public builds are compiled on your machine. Give the prompt below to a coding agent with terminal access. It will check the [release assets](https://github.com/LoadedLLMdev/LoadedLLM/releases), ask before installing missing tools, and build the app locally.
 
-> **Release availability**  
+> **Release availability**
 > Installation requires a stable release with a named source ZIP and matching checksum. If you see only prereleases or automatic GitHub archives, the public build is not ready yet.
 
 ### Build and open
@@ -107,6 +106,8 @@ Otherwise open the app and summarize what you checked and where the app is.
 
 Both platforms need Node.js 22.13+ with npm and stable Rust. Keep Node and Cargo on the app's PATH for updates. On macOS, the updater also checks standard Homebrew and rustup paths.
 
+For manual installation, verify the named ZIP against SHA256SUMS.txt and extract it into a new directory. From that directory run `node scripts/build-source.mjs`. Copy `src-tauri/target/release/loadedllm.exe` or `src-tauri/target/release/bundle/macos/LoadedLLM.app` to the suggested destination.
+
 </details>
 
 ## Using LoadedLLM
@@ -119,44 +120,42 @@ Both platforms need Node.js 22.13+ with npm and stable Rust. Keep Node and Cargo
 
 ### Find models across drives
 
-Select **Choose folder** on first launch. Add more local folders under **Settings → Add folder**. LoadedLLM indexes GGUF, SafeTensors, and ONNX files in place. Press **Ctrl+K** to search, then open a model to inspect its files, variants, and metadata.
+LoadedLLM indexes GGUF, SafeTensors and ONNX files in place.
 
-### Archive and restore
-
-1. Choose **Archive** next to a model. Keep the original files while the archive is being built.
-2. Run **Verify**. Before removing your only working copy, test a restore and keep a separate backup of anything irreplaceable.
-3. Choose **Delete originals** to reclaim disk space when you're ready.
-4. Use **Restore** to reconstruct the files in their original folder. Leave enough space for the full model.
-
-### Make a GGUF quant offline
-
-Choose **Quantize** on a supported local or archived GGUF. Install the llama.cpp quantizer once while online. You can then use the built-in presets offline, including `Q4_K_M`. Quantizing an archived model requires space to restore the source and write the output.
+1. On first launch, select **Choose folder**. To add more folders later, use **Settings → Add folder**. Select one or more model folders on a local drive.
+2. Search with **Ctrl+K** (**⌘K** on Mac), switch between grid and list views, or open a model to inspect its local files. Click the drive bar at the bottom for Storage and drive selection.
 
 ### Download from Hugging Face
 
-Open **Discover** to choose files from a public Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.
+Open **Discover** to choose files from a Hugging Face repository. Downloads use a pinned commit and save under `Hugging Face\owner\repository` within the selected folder. Select all required shards and companion files. In **Downloads**, expand a model to see its files, resume interrupted transfers, or clear completed history while keeping the downloaded files.
 
-<details>
-<summary>Download verification and limits</summary>
+Binary weights require a published SHA-256 at the pinned revision. Other files up to 4 MiB can use a published Git blob ID. The limits are 256 GiB per file, 512 files per batch and 1,024 pending files. For gated models, accept the publisher’s terms on Hugging Face and save a read token in Settings. LoadedLLM uses Windows Credential Manager or macOS Keychain.
 
-LoadedLLM retrieves the file size and digest from the pinned revision before each transfer. It checks the published SHA-256 for large files and accepts a published Git blob ID for files up to 32 MiB. A transfer can use up to 256 GiB per file and reserves free space on the destination drive. Partial files from version 0.1.0 stay untouched. Resuming one of those transfers starts fresh in a new staging file.
+Pause before disconnecting a drive. Resume checks the pinned file and saved checkpoints. A digest mismatch requires a fresh transfer. If a destination contains different data, choose another folder or move the conflicting file yourself.
 
-</details>
+### Lossless archives
+
+1. Choose **Archive** on a model or open **Archives**. Check the destination and free space. New libraries normally use a dedicated `LoadedLLM Archives` folder under the first library folder. Switching stores leaves the old store in place.
+2. Compression keeps the originals, shares chunks between models and checks reconstructed data against SHA-256. Keep the whole store together. Removing individual packs, manifests or indexes can make several archives unreadable.
+3. Use **Verify** to check stored data. Keep an independent backup before using **Delete originals**. The app verifies the archive and matching originals again. Once file deletion starts, cancellation is unavailable.
+4. **Restore** writes verified files. Choose another folder if originals still exist. Add the destination in Settings to index a restored model outside the library. Export a portable `.llma` to a fresh filename and import it in a different store. Model titles, identifiers and relative filenames can still identify your work.
+5. Savings depend on the weights and shared data. Already quantized models can save very little. The 128 MiB index limit depends on chunk count. Switch to a second store at the capacity warning. If an index is missing or corrupt, preserve the store and recover it from backup.
+
+### Offline quantization
+
+Open **Quantize** on a GGUF model in Library or Archives. Install the pinned llama.cpp tool once while online. With a linked repository, online preparation may also fetch recipe headers and an importance matrix. The cached tool and recipes work offline. Built-in presets work without a linked repository. Open **All variants** for alternate presets.
+
+Use a complete F16, BF16 or F32 GGUF for best quality. Quantization creates a separate, lossy copy. Requantizing can further reduce quality. SafeTensors and vision projectors alone are unsupported. Archived input needs temporary space for the restored files and output. Keep the app open and reopen a background job from the footer. After a failure, check free space, reconnect the drive and verify the source before retrying.
 
 ## Privacy
 
-- Automatic Hugging Face lookup is off by default, including for existing libraries. If you enable it in Settings, LoadedLLM can send an embedded Hugging Face repository ID or search using a filename or parent folder name. Local file hashes and contents stay on the device.
-- **Settings → Offline mode** pauses new network lookups and transfers. You can manually link a repository or request a download with automatic lookup off. The app caches model cards for offline viewing. Personal notes and tags stay on your machine.
-- Metadata archives include collections, notes, tags, linked repositories, and cached model cards. They can contain local path identifiers. Imports merge into the existing library and never grant access to additional folders. Export uses a fresh filename.
-- On Windows, local app data is stored under `%LOCALAPPDATA%\app.loadedllm.library`.
-
-<details>
-<summary>How local indexing works</summary>
-
 - The background scanner checks registered folders roughly every 12 seconds. Select folders on local drives. The scanner skips junctions, symlinks, and files with multiple hard links, and retains the index for disconnected drives. Common numbered shards and quantization suffixes are grouped within a folder.
 - File headers and nearby `config.json` files supply local metadata. Tensor-element counts appear as approximate parameter counts. Memory estimates cover model weights. Missing fields display **Unknown**.
-
-</details>
+- Automatic Hugging Face lookup is off by default, including for existing libraries. If you enable it in Settings, LoadedLLM can send an embedded Hugging Face repository ID or search using a filename or parent folder name. Local file hashes and contents stay on the device.
+- **Work offline** pauses downloads and stops new online operations. With automatic lookup off you can still request downloads and search Discover while online. For network errors check HTTPS access, proxy settings and repository permissions.
+- JSON metadata exports can contain local identifiers and cached model information. Imports merge metadata without granting access to more folders. Back up model files separately.
+- Local app data lives under `%LOCALAPPDATA%/app.loadedllm.library` on Windows and `~/Library/Application Support/app.loadedllm.library` on macOS.
+- If another instance is open, return to that window or let it finish closing. If an update fails, check the reported tool, network or disk issue. A fresh source build in a separate folder shows full compiler diagnostics. Redact private paths and credentials before sharing logs.
 
 ## App updates
 
@@ -171,7 +170,34 @@ For development, use `npm ci` followed by `npm run tauri dev`. Development build
 
 References for supported formats and repository metadata are available in the [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md), [SafeTensors documentation](https://huggingface.co/docs/safetensors/index), and [Hugging Face Hub API](https://huggingface.co/docs/hub/api).
 
-### Publishing updates
+### Verification and notices
+
+Run the default suites from the repository root.
+
+```sh
+npm run test:frontend
+cargo test --locked --manifest-path llma/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+For release verification, also run both commands below. Set `LOADEDLLM_TEST_ZIP` to the absolute path of the named source ZIP. Set `LOADEDLLM_PACKAGE_FIXTURES` to a directory containing the Windows x64 CPU ZIP and macOS ARM64 tar archive pinned in `src-tauri/src/quant_package.rs`. The first command compiles the ZIP in a temporary directory. The second uses an isolated native credential, checks both tool archives, runs the native quantizer on synthetic data and downloads a small public model from Hugging Face.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml source_package_build -- --ignored --nocapture
+cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --exact credentials::tests::isolated_native_store_roundtrip quant_package::tests::official_archives_unpack_without_running_tools quantize::native_quantizer_roundtrip transfers::tests::public_hub_verified_download --test-threads=1
+```
+
+For 1.0.0, expect 63 default tests, one source build and four integration tests. The lock test starts its own helper subprocess. Count the parent test once.
+
+The command `cargo run --release --locked --manifest-path llma/Cargo.toml -- bench --size-mb 16` uses synthetic weights. To measure real savings, archive a disposable copy into an empty store, restore into a fresh directory and compare every SHA-256. Record model revision, mode, physical store bytes, drive, hardware and elapsed time. Measure shared variants separately.
+
+See [third-party licenses and notices](THIRD_PARTY_LICENSES.md).
+
+Generate a standalone HTML preview with `npm run preview:html`. Production builds skip this step.
+
+### Publishing updates (repository checkout only)
+
+A push to `main` runs checks. Public source releases use version tags. To publish private binaries, run **Private beta** manually from `main` in GitHub Actions after reviewing the target platform notices and permissions.
 
 Keep the stable private signing key and a secure backup outside Git. Bump the version in Tauri, package manifests and lockfiles. Only push a matching `vX.Y.Z` tag when ready for public distribution. CI checks both native builds before attaching the source ZIP and checksum to a GitHub release. Review the release and test it before offering it in the app.
 
@@ -181,7 +207,7 @@ On the signing machine, use PowerShell 7.4 or later at the tagged commit. Use th
 ./scripts/publish-update.ps1 -SourceSha256 <zip-digest> -Publish
 ```
 
-Omit `-Publish` to prepare the signed manifest locally. Publishing updates `source.json` on the `updates` branch and leaves the legacy feed intact.
+Omitting `-Publish` still creates a local manifest commit. Publishing updates `source.json` on the `updates` branch and leaves the legacy feed intact.
 
 GitHub counts downloads of the named source ZIP, including repeat downloads and updates. These counts do not measure unique installs.
 
@@ -191,4 +217,6 @@ GitHub counts downloads of the named source ZIP, including repeat downloads and 
 
 LoadedLLM is available under the [MIT license](LICENSE).
 
-Model cards match common model families and publishers to bundled artwork from [Lobe Icons](https://github.com/lobehub/lobe-icons), with a [copy of its MIT license](src/assets/logos/LOBE-LICENSE.txt). The Bonsai and Inkling cards use the official [Prism ML](https://huggingface.co/prism-ml) and [Thinking Machines Lab](https://huggingface.co/thinkingmachines) profile marks. Brand marks belong to their respective owners. The app displays these assets offline.
+Model cards identify publishers and model families using [Lobe Icons](https://github.com/lobehub/lobe-icons) under its [MIT license](src/assets/logos/LOBE-LICENSE.txt), the current [Google G](https://about.google/brand-resource-center/brand-elements/) and profile images from [Prism ML](https://huggingface.co/prism-ml) and [Thinking Machines Lab](https://huggingface.co/thinkingmachines). The library screenshot links to an earlier interface. All marks belong to their respective owners. No endorsement is implied.
+
+See [third-party licenses and notices](THIRD_PARTY_LICENSES.md) or open **Settings → Licenses and notices** in a native build. Keep the project license and notices with redistributed copies.

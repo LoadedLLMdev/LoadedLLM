@@ -105,11 +105,30 @@
 .reference-workspace .card-banner { position: relative; display: grid; place-items: center; height: 163px; border: 0; border-bottom: 1px solid #272929; border-radius: 17px; overflow: hidden; background: radial-gradient(ellipse at 50% 44%, #141819 0%, #0c0e10 48%, #090a0b 84%); }
 .model-logo { width: 94px; height: 94px; display: grid; place-items: center; flex: none; }
 .model-logo img { width: 100%; height: 100%; object-fit: contain; }
-.model-logo[data-brand=thinkingmachines] { overflow: hidden; border-radius: 17%; background: linear-gradient(155deg, #a3e6cf, #6ab9b1); }
+/* The Thinking Machines tile is opaque. Liquid and Bonsai have transparent silhouettes. */
+.model-logo[data-brand=thinkingmachines] {
+  isolation: isolate; overflow: hidden; border-radius: 17%;
+  background: linear-gradient(155deg, #a3e6cf, #6ab9b1);
+}
 .model-logo[data-brand=thinkingmachines] img { mix-blend-mode: multiply; }
-.card-banner .model-logo[data-brand=thinkingmachines] { width: 111px; height: 108px; }
-.model-logo[data-brand=bonsai] img { border-radius: 15px; }
-.logo-tinted { display: block; width: 100%; height: 100%; background: var(--logo-color); mask: var(--logo) center / contain no-repeat; }
+.model-logo[data-brand=bonsai] img { background: #ccfbbc; border-radius: 15%; }
+@supports (mask-image: url("")) or (-webkit-mask-image: url("")) {
+  .model-logo[data-brand=liquid] {
+    --family-mask: url('./assets/logos/liquid.webp');
+    --family-color: linear-gradient(145deg, #a4e9ff, #48a9ee);
+  }
+  .model-logo[data-brand=bonsai] {
+    --family-mask: url('./assets/logos/bonsai.webp');
+    --family-color: linear-gradient(145deg, #ccfbbc, #50c9a8);
+  }
+  .model-logo:is([data-brand=liquid], [data-brand=bonsai]) img { display: none; }
+  .model-logo:is([data-brand=liquid], [data-brand=bonsai])::before {
+    content: ""; width: 100%; height: 100%; background: var(--family-color);
+    -webkit-mask: var(--family-mask) center / contain no-repeat;
+    mask: var(--family-mask) center / contain no-repeat;
+  }
+}
+.model-logo[data-brand=google] img { background: black; }
 .logo-fallback { border: 1px solid #68686a; background: #3d3d3f; color: #c8c8ca; border-radius: 24%; width: 78%; height: 78%; display: grid; place-items: center; }
 .reference-workspace .card-body { padding: 5px 21px 0; flex: 1; }
 .reference-workspace .card-body h3 { margin: 0; font-size: 25px; line-height: 1.24; font-weight: 640; letter-spacing: -.35px; }
@@ -129,7 +148,6 @@
 .reference-workspace .model-row { background: #0e0f10; border-color: #393b3d; }
 .reference-workspace .row-art { background: #202424; border-color: #414948; }
 .row-art .model-logo { width: 23px; height: 23px; }
-.row-art .model-logo[data-brand=bonsai] img { border-radius: 4px; }
 .reference-workspace .family-cell { display: none; }
 .reference-workspace .list-head, .reference-workspace .model-row { grid-template-columns: minmax(125px, 2.25fr) minmax(54px, .75fr) minmax(62px, 1fr) minmax(44px, .65fr) minmax(74px, 1fr) 45px; }
 
@@ -305,3 +323,11 @@
   .sort-trigger {width:143px;gap:6px;padding:0 8px}
   .reference-workspace .view-switch button {width:35px}
 }
+
+.clickable-tile {cursor:pointer}
+.clickable-tile:focus-visible {outline:2px solid #ff6669;outline-offset:2px}
+.quant-footer-pill {display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;border:1px solid #35353c;background:#19191e;color:#e6e6ec;font-size:12px;font-weight:520;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s}
+.quant-footer-pill:hover {background:#23232a;border-color:#50505b}
+.quant-footer-pill.state-running {border-color:#683135;background:#231416;color:#ffadb0}
+.quant-footer-pill.state-done {border-color:#264b34;background:#122018;color:#8be0a9}
+.quant-footer-pill.state-failed {border-color:#6d2b30;background:#251215;color:#ff8f93}

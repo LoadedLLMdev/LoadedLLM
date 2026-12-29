@@ -60,7 +60,7 @@ export interface Repo {
   related?: RemoteFile[];
 }
 
-export interface Root { path: string; issue?: string | null }
+export interface Root { path: string; skipped?: number; issue?: string | null }
 
 export interface Catalog {
   revision: number;
@@ -106,8 +106,44 @@ export interface ArchiveStats {
   originalPaths: string[];
 }
 
+export interface OperationSummary {
+  kind: 'archive' | 'restore' | 'verify' | 'export' | 'import' | 'delete_originals';
+  title: string;
+  originalBytes: number;
+  storedBytes: number;
+  savedBytes: number;
+  dedupedBytes: number;
+  deltaChunks: number;
+  fileCount: number;
+  compressMs: number;
+  verifyMs: number;
+  totalMs: number;
+  avgSpeedBps: number;
+  verifiedSha256: boolean;
+  destination?: string | null;
+  destinationInLibrary: boolean;
+}
+
+export interface RestorePlan {
+  modelId: string;
+  title: string;
+  fileCount: number;
+  requiredBytes: number;
+  requiredWithReserve: number;
+  originalDir: string;
+  originalInLibrary: boolean;
+  originalConflicts: string[];
+  effectiveDir: string;
+  destConflicts: string[];
+  destInLibrary: boolean;
+  availableBytes?: number | null;
+  drive: string;
+  enoughSpace: boolean;
+  shortfallBytes: number;
+}
+
 export interface ArchiveJobStatus {
-  kind: 'archive' | 'restore' | 'verify';
+  kind: 'archive' | 'restore' | 'verify' | 'export' | 'import' | 'delete_originals';
   state: 'running' | 'done' | 'failed' | 'cancelled';
   modelIndex: number;
   modelCount: number;
@@ -115,6 +151,12 @@ export interface ArchiveJobStatus {
   results: ArchiveStats[];
   message?: string | null;
   error?: string | null;
+  elapsedSecs?: number;
+  stageEtaSecs?: number | null;
+  smoothedSpeedBps?: number;
+  stalled?: boolean;
+  cancellable?: boolean;
+  summary?: OperationSummary | null;
 }
 
 export interface ArchivedFileInfo {
@@ -153,9 +195,12 @@ export interface StoreSummary {
   savingsPct: number;
   liveBlobCount: number;
   models: ArchivedModelInfo[];
+  indexUsagePct?: number;
+  indexWarning?: string | null;
 }
 
 export interface ArchiveOverview {
+  revision?: number;
   storePath: string;
   summary: StoreSummary;
   job?: ArchiveJobStatus | null;
@@ -227,6 +272,20 @@ export const emptyCatalog: Catalog = { revision: 0, roots: [], files: [], profil
 export const unknown = 'Unknown';
 export const text = (value?: string | null) => value || unknown;
 
+export function isMacPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent || '');
+}
+
+export function revealLabel(): string {
+  return isMacPlatform() ? 'Reveal in Finder' : 'Show in Explorer';
+}
+
+export function formatVolumeLabel(volume: string): string {
+  if (!volume) return 'Storage';
+  // Only append "Drive" for Windows drive letters like "C:" or "D:".
+  return /^[A-Za-z]:$/.test(volume.trim()) ? `${volume.trim()} Drive` : volume;
+}
+
 export function bytes(size: number) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   const power = size > 0 ? Math.min(Math.floor(Math.log(size) / Math.log(1024)), units.length - 1) : 0;
@@ -293,6 +352,21 @@ export function companionRole(file: LocalFile) {
   if (/^(?:dspark|dflash|mtp)[-_.]/i.test(file.filename) || file.facts.architecture?.toLowerCase() === 'dflash') return 'Speculative drafter';
   if (/^imatrix(?:[-_.].*)?$/i.test(file.filename) || /[-_.]imatrix\.gguf$/i.test(file.filename)) return 'Importance matrix';
   return folderRole(parentFolder(file.path));
+}
+
+export function archivedMaster(files: ArchivedFileInfo[]) {
+  const choices = files.filter(f => f.format === 'GGUF' &&
+    !/(?:^|[\\/])(?:mmproj|imatrix|dspark|dflash|mtp|projector|vision-tower|vision-encoder|audio-tokenizer|audio-encoder)[-_.\\/]/i.test(f.relPath) &&
+    !/mmproj|imatrix|dspark|dflash/i.test(basename(f.relPath)));
+  function precision(file: ArchivedFileInfo) {
+    const name = basename(file.relPath);
+    return filenameQuant(name) || name.match(/BF16|FP?16|FP?32/i)?.[0].toUpperCase() || null;
+  }
+  const rank = (f: ArchivedFileInfo) => (/^(BF16|FP?16|FP?32)$/.test(precision(f) || '') ? 2 : 0)
+    + Number(basename(f.relPath).includes('00001-of-'));
+  const first = choices.sort((a,b) => rank(b) - rank(a) || b.byteLen - a.byteLen ||
+    (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))[0];
+  return first && {file: first, precision: precision(first)};
 }
 
 function filenameQuant(filename: string) {

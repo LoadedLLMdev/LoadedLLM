@@ -2,10 +2,13 @@
   background:#101011;color:#f6f5f6;border:1px solid #39393c;border-radius:21px;width:min(610px,calc(100vw - 32px));
   box-shadow:inset 0 1px #ffffff09,0 24px 80px #000b;font-size:14px;overscroll-behavior:contain;
 }
-.reference-workspace .download-modal .modal-head {padding:18px 22px 14px;background:none;border:0}
+.reference-workspace .download-modal.modal[open] {
+  display:flex;flex-direction:column;overflow:hidden;max-height:min(760px,calc(100dvh - 56px));
+}
+.reference-workspace .download-modal .modal-head {padding:16px 22px 12px;background:none;border:0;flex:none}
 .download-modal .modal-head h2 {font-size:19px;letter-spacing:-.5px}
 .download-modal .modal-head button {color:#bcbcc1;border-radius:50%}
-.dl-body {padding:0 22px 18px;display:grid;grid-template-columns:minmax(0,1fr);gap:13px}
+.dl-body {padding:0 22px 16px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow:auto;flex:1;min-height:0;align-content:start}
 .dl-search,.dl-search button,.dl-heading,.dl-expand,.dl-path,.dl-extra,.dl-file,.download-modal .modal-footer button {
   display:flex;align-items:center;gap:10px
 }
@@ -50,7 +53,7 @@
 .dl-path strong {color:#eeeef0;font-size:14px;font-weight:500;overflow-wrap:anywhere}
 .dl-path span,.dl-body svg {flex:none}
 .dl-path button {margin-left:auto;padding:6px 10px}
-.reference-workspace .download-modal .modal-footer {background:#161617;border-color:#2d2d30;padding:15px 22px;justify-content:space-between;position:sticky;bottom:0}
+.reference-workspace .download-modal .modal-footer {background:#161617;border-top:1px solid #2d2d30;padding:14px 22px;justify-content:space-between;flex:none}
 .download-modal .modal-footer strong {display:block;font-size:25px;letter-spacing:-.8px;line-height:1.25;margin-top:2px}
 .download-modal .modal-footer button {background:#ff565b;border:1px solid #ff7579;color:#190405;height:44px;padding:0 22px;border-radius:12px;font-weight:650;font-size:15px}
 .download-modal .modal-footer button:enabled:hover {background:#ff7378}

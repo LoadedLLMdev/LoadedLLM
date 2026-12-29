@@ -35,27 +35,30 @@ function basename(name: string) {
 }
 
 const MAX_AUTO_METADATA_JSON_BYTES = 64 * 1024 * 1024;
-const MAX_AUTO_IMATRIX_BYTES = 256 * 1024 * 1024;
+const MAX_AUTO_METADATA_FILES = 16;
+const MAX_AUTO_METADATA_TOTAL_BYTES = 384 * 1024 * 1024;
 
 function isMetadataFile(file: RemoteFile) {
   const name = file.name;
   const low = basename(name).toLowerCase();
   const isRoot = !name.includes('/') && !name.includes('\\');
-  const isSmallJson = file.size == null || file.size <= MAX_AUTO_METADATA_JSON_BYTES;
-  if (isRoot && isSmallJson && (
+  const isSmallJson = file.size != null && file.size <= MAX_AUTO_METADATA_JSON_BYTES;
+  // Do NOT auto-download imatrix.gguf into model folders (quantize.rs caches imatrix separately on demand).
+  return isRoot && isSmallJson && (
     low === 'config.json'
     || low === 'generation_config.json'
     || low === 'tokenizer.json'
     || low === 'tokenizer_config.json'
     || low === 'special_tokens_map.json'
     || low.endsWith('.index.json')
-  )) {
-    return true;
-  }
-  const isImatrix = (low === 'imatrix.gguf' || low === 'imatrix_unsloth.gguf' || (isRoot && low.includes('imatrix') && (low.endsWith('.gguf') || low.endsWith('.dat'))))
-    && file.size != null
-    && file.size <= MAX_AUTO_IMATRIX_BYTES;
-  return isImatrix;
+  );
+}
+
+function isImatrixFile(name: string) {
+  const low = basename(name).toLowerCase();
+  return low === 'imatrix.gguf'
+    || low === 'imatrix_unsloth.gguf'
+    || (low.includes('imatrix') && (low.endsWith('.gguf') || low.endsWith('.dat')));
 }
 
 function isReadme(name: string) {
@@ -145,8 +148,20 @@ export function quickVersions(options: DownloadOption[], selected: string) {
 }
 
 export function classifyRepoFiles(files: RemoteFile[]): ClassifiedRepo {
-  const autoMetadata = files.filter(f => isMetadataFile(f) && !isReadme(f.name));
-  const ggufs = files.filter(f => f.name.toLowerCase().endsWith('.gguf') && !isMetadataFile(f));
+  const autoMetadata: RemoteFile[] = [];
+  let autoBytes = 0;
+  let hasImatrix = false;
+  for (const f of files) {
+    if (!isMetadataFile(f) || isReadme(f.name)) continue;
+    const isIm = basename(f.name).toLowerCase().includes('imatrix');
+    if (isIm && hasImatrix) continue;
+    const sz = f.size || 0;
+    if (autoMetadata.length >= MAX_AUTO_METADATA_FILES || autoBytes + sz > MAX_AUTO_METADATA_TOTAL_BYTES) continue;
+    autoMetadata.push(f);
+    autoBytes += sz;
+    if (isIm) hasImatrix = true;
+  }
+  const ggufs = files.filter(f => f.name.toLowerCase().endsWith('.gguf') && !isMetadataFile(f) && !isImatrixFile(f.name));
   const safetensors = files.filter(f => f.name.toLowerCase().endsWith('.safetensors'));
 
   // 1. GGUF Repository (Unsloth, bartowski, llama.cpp, etc.)
@@ -220,7 +235,8 @@ export function classifyRepoFiles(files: RemoteFile[]): ClassifiedRepo {
       });
     }
 
-    const defaultOpt = options.find(o => o.quant === 'BF16') ?? options.find(o => isQ4(o.quant)) ?? options[0];
+    // Default to Recommended Q4 (best everyday size/quality) rather than 3x-larger BF16 master.
+    const defaultOpt = options.find(o => o.badge === 'Recommended') ?? options.find(o => isQ4(o.quant)) ?? options[0];
     return {
       kind: 'gguf',
       options,

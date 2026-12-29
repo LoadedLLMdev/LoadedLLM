@@ -336,7 +336,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 // ============================================================================
-// Phase 0 Benchmark Harness (Synthetic Realistic Weights + Real Models)
+// Benchmark Harness (Synthetic Realistic Weights + Real Models)
 // ============================================================================
 
 struct Lcg(u64);
@@ -355,7 +355,7 @@ impl Lcg {
             let u = ((self.next_u64() >> 40) as f32) / ((1u32 << 24) as f32);
             s += u;
         }
-        (s - 3.0) * 1.4142135
+        (s - 3.0) * std::f32::consts::SQRT_2
     }
 }
 
@@ -504,7 +504,7 @@ fn run_bench(
     mode: CompressionMode,
     real_paths: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    println!("# LLMA Phase 0 Lossless Compression Benchmark (mode: {mode:?})");
+    println!("# LLMA Lossless Compression Benchmark (mode: {mode:?})");
     println!();
     println!(
         "| Workload | Raw Size | Zstd-3 Baseline | LLMA Stored | LLMA Savings | Compress | Decode | Exact |"

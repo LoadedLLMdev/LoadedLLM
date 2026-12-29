@@ -29,7 +29,17 @@
 .tx-stats small {font-size:clamp(14px,2cqi,18px);white-space:nowrap}
 .tx-track {height:9px;border-radius:10px;overflow:hidden;background:#303033}
 .tx-track>div {height:100%;background:linear-gradient(90deg,#d13642,#ff6266);border-radius:inherit;transition:width .75s ease-out}
+.tx-track>div.tx-bar-paused {background:#6f6f78;background-image:none}
+.tx-track>div.tx-bar-queued {background:#595966;background-image:none}
+.tx-track>div.tx-bar-failed {background:#8c3c42;background-image:none}
+.tx-track>div.tx-bar-verifying {background:linear-gradient(90deg,#4c7a9e,#6ea8d4)}
 .tx-track .tx-pulse {min-width:25%;animation:tx-wait 1.5s ease-in-out infinite alternate}
+.tx-status-pill {display:inline-flex;align-items:center;gap:6px;font-weight:520}
+.tx-status-pill.state-paused {color:#a4a4ae}
+.tx-status-pill.state-failed {color:#ff8d90}
+.tx-status-pill.state-verifying {color:#8bc4ee}
+.tx-status-pill.state-queued {color:#b0b0ba}
+.tx-status-pill.state-running {color:#f0f0f4}
 @keyframes tx-wait {to {transform:translateX(300%)}}
 @media(prefers-reduced-motion:reduce){.tx-track>div {transition:none}.tx-track .tx-pulse {animation:none}}
 .tx-status {margin-top:10px;font-size:13px}

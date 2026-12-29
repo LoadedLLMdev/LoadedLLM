@@ -1,9 +1,7 @@
 name: Private beta
 on:
+  # Binary distribution is separate from source pushes and their native CI checks.
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths-ignore: ['**.md']
 permissions:
   contents: read
 concurrency:
@@ -68,7 +66,15 @@ jobs:
         run: |
           set -euo pipefail
           node -e "require('fs').writeFileSync('beta.json', JSON.stringify({version:process.env.VERSION}))"
+          export CARGO_ENCODED_RUSTFLAGS="$(node --input-type=module -e "import {privacyFlags} from './scripts/privacy-flags.mjs'; process.stdout.write(privacyFlags(process.env))")"
           npm run tauri -- build --config beta.json ${{ matrix.args }} --ci -- --locked
+          if [[ $RUNNER_OS == macOS ]]; then
+            node scripts/verify-privacy.mjs dist src-tauri/target/aarch64-apple-darwin/release/bundle/macos/LoadedLLM.app/Contents/MacOS/loadedllm
+            node scripts/verify-distribution.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/macos/LoadedLLM.app/Contents/MacOS/loadedllm
+          else
+            node scripts/verify-privacy.mjs dist src-tauri/target/release/loadedllm.exe
+            node scripts/verify-distribution.mjs src-tauri/target/release/loadedllm.exe
+          fi
           mkdir packages
       - if: runner.os == 'macOS'
         run: |

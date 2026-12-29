@@ -1,6 +1,6 @@
 [package]
 name = "loadedllm"
-version = "0.1.10"
+version = "1.0.0"
 edition = "2021"
 description = "A local AI model library, lossless archiver, and offline quantizer"
 license = "MIT"
@@ -21,10 +21,11 @@ sha2 = "0.10"
 sha1 = "0.10"
 flate2 = "1"
 tempfile = "3"
+dirs = "7"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }
 url = "=2.5.9"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "limits"] }
 getrandom = "0.3"
@@ -41,3 +42,4 @@ libc = "0.2"
 
 [profile.release]
 strip = true
+debug = false

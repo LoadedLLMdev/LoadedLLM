@@ -1,17 +1,318 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
-  Archive, ArrowDownRight, ChevronDown, Layers3, Plus, Search, CheckCircle2, FolderOpen, HardDrive, LoaderCircle,
+  Archive, ArrowDownRight, Check, ChevronDown, Copy, Layers3, Plus, Search, CheckCircle2, FolderOpen, HardDrive, LoaderCircle,
   RotateCcw, ShieldCheck, Trash2, Upload, Download, X
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveArt } from './archive-art';
 import { ModelLogo } from './model-logo';
 import { Issue } from './library';
+import { formatArchiveSummaryForCopy, formatDuration, formatDurationMs, humanizeError } from './operation-summary';
 import { Modal } from './panels';
 import {
-  bytes, localPath, text, throughput,
-  type ArchiveOverview, type ArchivedModelInfo, type EstimateSummary, type LocalFile, type Model
+  archivedMaster, bytes, localPath, text, throughput,
+  type ArchiveJobStatus, type ArchiveOverview, type ArchivedModelInfo, type EstimateSummary, type LocalFile, type Model, type OperationSummary, type RestorePlan
 } from './types';
+
+
+function stageLabel(stage?: string | null, kind?: ArchiveJobStatus['kind']): string {
+  switch ((stage || '').toLowerCase()) {
+    case 'scanning': return 'Scanning files';
+    case 'compressing': return 'Compressing';
+    case 'verifying': return kind === 'delete_originals' ? 'Verifying originals (SHA-256)' : 'Verifying integrity (SHA-256)';
+    case 'verifying_archive': return 'Checking archive before deletion';
+    case 'verifying_container': return 'Verifying archive container';
+    case 'committing': return 'Finalizing archive';
+    case 'restoring': return 'Restoring files';
+    case 'exporting': return 'Exporting portable archive';
+    case 'importing': return 'Importing archive';
+    case 'finalizing': return 'Finalizing file';
+    case 'deleting': return 'Deleting verified originals';
+    default:
+      if (kind === 'restore') return 'Restoring';
+      if (kind === 'verify') return 'Verifying';
+      if (kind === 'export') return 'Exporting';
+      if (kind === 'import') return 'Importing';
+      if (kind === 'delete_originals') return 'Removing originals';
+      return 'Archiving';
+  }
+}
+
+function RestoreModal({
+  model,
+  onClose,
+  onStarted,
+}: {
+  model: ArchivedModelInfo;
+  onClose: () => void;
+  onStarted: () => Promise<void>;
+}) {
+  const [plan, setPlan] = useState<RestorePlan>();
+  const [destMode, setDestMode] = useState<'original' | 'custom'>('original');
+  const [customDir, setCustomDir] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState('');
+
+  async function loadPlan(dir?: string) {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await invoke<RestorePlan>('archive_restore_plan', {
+        modelId: model.modelId,
+        customDir: dir || null,
+      });
+      setPlan(res);
+      if (!dir) {
+        if (!res.originalInLibrary || !res.originalDir || res.originalConflicts.length > 0) {
+          setDestMode('custom');
+        } else {
+          setDestMode('original');
+        }
+      }
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadPlan();
+  }, [model.modelId]);
+
+  async function pickFolder() {
+    setError('');
+    try {
+      const picked = await invoke<string | null>('archive_pick_restore_folder');
+      if (picked) {
+        setCustomDir(picked);
+        setDestMode('custom');
+        await loadPlan(picked);
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function selectOriginal() {
+    setDestMode('original');
+    setCustomDir('');
+    await loadPlan();
+  }
+
+  async function confirmRestore() {
+    if (!plan || starting) return;
+    const targetDir = destMode === 'custom' ? plan.effectiveDir : plan.originalDir;
+    if (!targetDir) {
+      setError('Choose a destination folder first.');
+      return;
+    }
+    setStarting(true);
+    setError('');
+    try {
+      const started = await invoke<boolean>('archive_restore', {
+        modelId: model.modelId,
+        destDir: targetDir,
+      });
+      if (started) {
+        await onStarted();
+        onClose();
+      }
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  const originalAvailable = !!plan && plan.originalInLibrary && !!plan.originalDir && plan.originalConflicts.length === 0;
+  const activeDir = destMode === 'custom' ? (customDir ? plan?.effectiveDir || '' : '') : (plan?.originalDir || '');
+  const hasConflict = destMode === 'custom'
+    ? (!!customDir && (plan?.destConflicts.length ?? 0) > 0)
+    : (plan?.originalConflicts.length ?? 0) > 0;
+  const canStart = !!plan && !loading && !starting && !!activeDir && !hasConflict && plan.enoughSpace;
+
+  return <Modal title="Restore archived model" onClose={onClose} className="restore-modal" keepTitleBar>
+    <div className="modal-body restore-body">
+      <div className="restore-model-head">
+        <strong>{model.title}</strong>
+        <span>{bytes(model.originalBytes)} · {model.fileCount} {model.fileCount === 1 ? 'file' : 'files'}</span>
+      </div>
+
+      {loading && !plan ? (
+        <p className="subtle"><LoaderCircle size={15} className="spin" /> Checking destination and free space…</p>
+      ) : plan && <>
+        {plan.originalConflicts.length > 0 && (
+          <div className="restore-notice" role="status">
+            Original files still exist on disk ({plan.originalConflicts.length} {plan.originalConflicts.length === 1 ? 'file' : 'files'}). Choose another folder or drive to restore a separate copy without touching your originals.
+          </div>
+        )}
+
+        <div className="restore-choices" role="radiogroup" aria-label="Restore destination">
+          {plan.originalDir && plan.originalInLibrary && (
+            <label className={`restore-choice ${destMode === 'original' ? 'active' : ''} ${!originalAvailable ? 'disabled' : ''}`}>
+              <input
+                type="radio"
+                name="restore-dest"
+                checked={destMode === 'original'}
+                disabled={!originalAvailable || starting}
+                onChange={() => void selectOriginal()}
+              />
+              <div>
+                <strong>Original location</strong>
+                <small title={localPath(plan.originalDir)}>{localPath(plan.originalDir)}</small>
+                {plan.originalConflicts.length > 0 && (
+                  <span className="restore-tag-warn">Originals already exist here</span>
+                )}
+              </div>
+            </label>
+          )}
+
+          <label className={`restore-choice ${destMode === 'custom' ? 'active' : ''}`}>
+            <input
+              type="radio"
+              name="restore-dest"
+              checked={destMode === 'custom'}
+              disabled={starting}
+              onChange={() => { setDestMode('custom'); if (!customDir) void pickFolder(); }}
+            />
+            <div>
+              <strong>Different folder or drive</strong>
+              <small title={activeDir && destMode === 'custom' ? localPath(activeDir) : undefined}>
+                {customDir && plan.effectiveDir ? localPath(plan.effectiveDir) : 'Choose any folder on this or another drive'}
+              </small>
+            </div>
+            <button type="button" className="button secondary compact-button" disabled={starting} onClick={e => { e.preventDefault(); void pickFolder(); }}>
+              <FolderOpen size={14} /> {customDir ? 'Change' : 'Choose folder…'}
+            </button>
+          </label>
+        </div>
+
+        {activeDir && (
+          <div className="restore-space">
+            <div>
+              <span>Destination</span>
+              <strong title={localPath(activeDir)}>{localPath(activeDir)}</strong>
+            </div>
+            <div className="restore-space-metrics">
+              <span>Required: <strong>{bytes(plan.requiredBytes)}</strong></span>
+              {plan.availableBytes != null && (
+                <span className={plan.enoughSpace ? '' : 'restore-space-low'}>
+                  Available on {plan.drive}: <strong>{bytes(plan.availableBytes)}</strong>
+                </span>
+              )}
+            </div>
+            {!plan.enoughSpace && (
+              <Issue>Not enough free space on {plan.drive}. Need {bytes(plan.shortfallBytes)} more or choose another drive.</Issue>
+            )}
+            {hasConflict && (
+              <Issue>Destination already contains existing files ({plan.destConflicts[0]}). Choose an empty folder so nothing is overwritten.</Issue>
+            )}
+            {!hasConflict && plan.enoughSpace && !plan.destInLibrary && (
+              <p className="subtle restore-hint">This folder is outside your watched library folders. Your scan settings will not be changed automatically.</p>
+            )}
+          </div>
+        )}
+      </>}
+
+      {error && <div className="modal-error" role="alert">{humanizeError(error).summary}</div>}
+    </div>
+    <footer className="modal-footer">
+      <button className="button secondary" type="button" disabled={starting} onClick={onClose}>Cancel</button>
+      <button className="button primary" type="button" disabled={!canStart} onClick={() => void confirmRestore()}>
+        {starting ? <><LoaderCircle size={15} className="spin" /> Starting…</> : <><RotateCcw size={15} /> Restore model</>}
+      </button>
+    </footer>
+  </Modal>;
+}
+
+function OperationSummaryCard({
+  summary,
+  onReveal,
+  report,
+}: {
+  summary: OperationSummary;
+  onReveal?: (path: string) => void;
+  report: (message: string, error?: boolean) => void;
+}) {
+  const [includeName, setIncludeName] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  const savedPct = summary.originalBytes > 0
+    ? ((summary.savedBytes / summary.originalBytes) * 100).toFixed(1)
+    : '0.0';
+
+  async function copyResults() {
+    const plain = formatArchiveSummaryForCopy(summary, { includeModelName: includeName });
+    try {
+      await navigator.clipboard.writeText(plain);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      report('Could not copy to clipboard.', true);
+    }
+  }
+
+  return <div className="op-summary">
+    <div className="op-summary-grid">
+      {summary.kind === 'archive' && <>
+        <div><span>Original</span><strong>{bytes(summary.originalBytes)}</strong></div>
+        <div><span>Storage added</span><strong>{bytes(summary.storedBytes)}</strong></div>
+        <div><span>Saved</span><strong>{bytes(summary.savedBytes)} ({savedPct}%)</strong></div>
+        {summary.avgSpeedBps > 0 && <div><span>Avg speed</span><strong>{throughput(summary.avgSpeedBps)}</strong></div>}
+        <div><span>Total time</span><strong>{formatDurationMs(summary.totalMs)}</strong></div>
+        <div><span>Integrity</span><strong>{summary.verifiedSha256 ? 'SHA-256 verified' : 'Not verified'}</strong></div>
+      </>}
+      {summary.kind === 'restore' && <>
+        <div><span>Restored</span><strong>{bytes(summary.originalBytes)}</strong></div>
+        {summary.avgSpeedBps > 0 && <div><span>Avg speed</span><strong>{throughput(summary.avgSpeedBps)}</strong></div>}
+        <div><span>Total time</span><strong>{formatDurationMs(summary.totalMs)}</strong></div>
+        <div><span>Integrity</span><strong>{summary.verifiedSha256 ? 'SHA-256 verified' : 'Not verified'}</strong></div>
+      </>}
+      {(summary.kind === 'verify' || summary.kind === 'export' || summary.kind === 'import' || summary.kind === 'delete_originals') && <>
+        <div><span>{summary.kind === 'delete_originals' ? 'Reclaimed' : 'Size'}</span><strong>{bytes(summary.kind === 'export' || summary.kind === 'import' ? summary.storedBytes : summary.originalBytes)}</strong></div>
+        {summary.avgSpeedBps > 0 && <div><span>Avg speed</span><strong>{throughput(summary.avgSpeedBps)}</strong></div>}
+        <div><span>Total time</span><strong>{formatDurationMs(summary.totalMs)}</strong></div>
+        <div><span>Integrity</span><strong>{summary.verifiedSha256 ? 'SHA-256 verified' : 'Not verified'}</strong></div>
+      </>}
+    </div>
+
+    {expanded && <div className="op-summary-details">
+      {summary.kind === 'archive' && <>
+        <span>Compression time: <strong>{formatDurationMs(summary.compressMs)}</strong></span>
+        <span>Verification time: <strong>{formatDurationMs(summary.verifyMs)}</strong></span>
+        {summary.dedupedBytes > 0 && <span>Deduplicated: <strong>{bytes(summary.dedupedBytes)}</strong></span>}
+        {summary.deltaChunks > 0 && <span>Delta chunks: <strong>{summary.deltaChunks.toLocaleString()}</strong></span>}
+      </>}
+      <span>Files: <strong>{summary.fileCount}</strong></span>
+      {summary.destination && (
+        <span className="op-summary-dest" title={localPath(summary.destination)}>
+          Location: <strong>{localPath(summary.destination)}</strong>
+        </span>
+      )}
+    </div>}
+
+    <div className="op-summary-actions">
+      <button type="button" className="text-button" onClick={() => setExpanded(e => !e)}>
+        {expanded ? 'Hide details' : 'Details'}
+      </button>
+      {summary.destination && onReveal && (
+        <button type="button" className="button secondary compact-button" onClick={() => onReveal(summary.destination!)}>
+          <FolderOpen size={13} /> Open folder
+        </button>
+      )}
+      <label className="op-summary-toggle" title="Uncheck to omit the model name when copying results">
+        <input type="checkbox" checked={includeName} onChange={e => setIncludeName(e.target.checked)} />
+        <span>Include model name</span>
+      </label>
+      <button type="button" className="button secondary compact-button" onClick={() => void copyResults()}>
+        {copied ? <><Check size={13} /> Copied</> : <><Copy size={13} /> Copy results</>}
+      </button>
+    </div>
+  </div>;
+}
 
 function toRequest(model: Model) {
   return {
@@ -58,8 +359,11 @@ export function ArchivePickerModal({
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   }
 
+  const pickerLock = useRef(false);
+
   async function runEstimate() {
-    if (!chosenModels.length) return;
+    if (pickerLock.current || !chosenModels.length) return;
+    pickerLock.current = true;
     setError('');
     setEstimating(true);
     try {
@@ -71,12 +375,14 @@ export function ArchivePickerModal({
     } catch (err) {
       setError(String(err));
     } finally {
+      pickerLock.current = false;
       setEstimating(false);
     }
   }
 
   async function startArchive() {
-    if (!chosenModels.length) return;
+    if (pickerLock.current || !chosenModels.length) return;
+    pickerLock.current = true;
     setError('');
     setStarting(true);
     try {
@@ -88,6 +394,7 @@ export function ArchivePickerModal({
     } catch (err) {
       setError(String(err));
     } finally {
+      pickerLock.current = false;
       setStarting(false);
     }
   }
@@ -172,6 +479,7 @@ export function ArchiveView({
   models,
   onOpenPicker,
   onQuantizeArchived,
+  onReveal,
   onRefresh,
   report,
 }: {
@@ -181,10 +489,12 @@ export function ArchiveView({
   models: Model[];
   onOpenPicker: (id?: string) => void;
   onQuantizeArchived: (model: ArchivedModelInfo) => void;
+  onReveal?: (path: string) => void;
   onRefresh: () => Promise<void>;
   report: (message: string, error?: boolean) => void;
 }) {
   const [busyAction, setBusyAction] = useState(false);
+  const [restoreTarget, setRestoreTarget] = useState<ArchivedModelInfo | null>(null);
   const busyLock = useRef(false);
   const largest = useMemo(() => [...models].sort((a,b) => b.size - a.size).slice(0,3), [models]);
 
@@ -226,26 +536,10 @@ export function ArchiveView({
   async function importCold() {
     await withLock(async () => {
       try {
-        const title = await invoke<string | null>('archive_import');
-        if (title) {
-          report(`Imported '${title}' (SHA-256 verified).`);
-          await onRefresh();
-        }
-      } catch (err) {
-        report(String(err), true);
-      }
-    });
-  }
-
-  async function restoreModel(modelId: string) {
-    await withLock(async () => {
-      try {
-        const started = await invoke<boolean>('archive_restore', {
-          modelId,
-        });
+        const started = await invoke<boolean>('archive_import');
         if (started) await onRefresh();
       } catch (err) {
-        report(String(err), true);
+        report(humanizeError(String(err)).summary, true);
       }
     });
   }
@@ -253,10 +547,10 @@ export function ArchiveView({
   async function verifyModel(modelId: string) {
     await withLock(async () => {
       try {
-        const msg = await invoke<string>('archive_verify', { modelId });
-        report(msg);
+        const started = await invoke<boolean>('archive_verify', { modelId });
+        if (started) await onRefresh();
       } catch (err) {
-        report(String(err), true);
+        report(humanizeError(String(err)).summary, true);
       }
     });
   }
@@ -264,10 +558,10 @@ export function ArchiveView({
   async function exportCold(modelId: string) {
     await withLock(async () => {
       try {
-        const written = await invoke<number | null>('archive_export', { modelId });
-        if (written != null) report(`Exported portable .llma archive (${bytes(written)}).`);
+        const started = await invoke<boolean>('archive_export', { modelId });
+        if (started) await onRefresh();
       } catch (err) {
-        report(String(err), true);
+        report(humanizeError(String(err)).summary, true);
       }
     });
   }
@@ -281,7 +575,7 @@ export function ArchiveView({
           await onRefresh();
         }
       } catch (err) {
-        report(String(err), true);
+        report(humanizeError(String(err)).summary, true);
       }
     });
   }
@@ -289,13 +583,10 @@ export function ArchiveView({
   async function deleteOriginals(modelId: string) {
     await withLock(async () => {
       try {
-        const freed = await invoke<number | null>('archive_delete_originals', { modelId });
-        if (freed != null) {
-          report(`Deleted original files. Reclaimed ${bytes(freed)} on disk.`);
-          await onRefresh();
-        }
+        const started = await invoke<boolean>('archive_delete_originals', { modelId });
+        if (started) await onRefresh();
       } catch (err) {
-        report(String(err), true);
+        report(humanizeError(String(err)).summary, true);
       }
     });
   }
@@ -305,13 +596,23 @@ export function ArchiveView({
   }
 
   const { summary, job } = overview;
-  const pct = job?.progress && job.progress.bytesTotal > 0
-    ? Math.min(100, (job.progress.bytesDone / job.progress.bytesTotal) * 100)
+  const hasBytes = !!job?.progress && job.progress.bytesTotal > 0;
+  const rawPct = hasBytes
+    ? Math.min(100, (job!.progress!.bytesDone / job!.progress!.bytesTotal) * 100)
     : 0;
+  // Never display 100% while verification or finalization stages remain
+  const stageLow = (job?.progress?.stage || '').toLowerCase();
+  const pct = job?.state === 'running' && rawPct >= 99.9 && (stageLow === 'compressing' || stageLow === 'importing')
+    ? 99.9
+    : rawPct;
 
   const running = job?.state === 'running';
   const populated = summary.models.length > 0;
-  const operation = job?.kind === 'restore' ? 'Restoring' : job?.kind === 'verify' ? 'Verifying' : 'Archiving';
+  const liveSpeed = running ? (job?.smoothedSpeedBps || job?.progress?.speedBps || 0) : 0;
+  const liveEta = running && !job?.stalled && job?.stageEtaSecs != null ? job.stageEtaSecs : null;
+  const liveStage = stageLabel(job?.progress?.stage, job?.kind);
+  const canCancel = running && job?.cancellable !== false;
+  const parsedError = job?.error ? humanizeError(job.error) : null;
   const action = !models.length ? <button className="button primary" disabled={running} onClick={onAdd}><FolderOpen size={17}/>Add model folder</button>
     : <button className="button primary" disabled={running} onClick={overview.storePath ? () => onOpenPicker() : pickStoreFolder}><Plus size={17}/>{overview.storePath ? 'Archive models' : 'Choose archive folder'}</button>;
   return <div className="archive-layout">
@@ -325,10 +626,13 @@ export function ArchiveView({
         <ArchiveArt running={running}/>
         <div className="archive-copy">
           {running ? <>
-            <div className="archive-kicker"><LoaderCircle size={15} className="spin"/> {operation} · {job.modelIndex} of {job.modelCount}</div>
-            <h2>{job.progress?.bytesTotal ? pct.toFixed(1) + '%' : 'Preparing…'}</h2>
-            <div className="archive-measure" role="progressbar" aria-label={operation} aria-valuenow={job.progress?.bytesTotal ? pct : undefined}><i style={{width: pct + '%'}}/></div>
-            <p>{job.progress?.modelTitle || 'Waiting for model data'}</p>
+            <div className="archive-kicker"><LoaderCircle size={15} className="spin"/> {liveStage}{job.modelCount > 1 ? ` · ${job.modelIndex} of ${job.modelCount}` : ''}</div>
+            <h2>{hasBytes ? pct.toFixed(1) + '%' : 'Preparing…'}</h2>
+            <div className={`archive-measure ${!hasBytes ? 'indeterminate' : ''}`} role="progressbar" aria-label={liveStage} aria-valuenow={hasBytes ? Math.round(pct) : undefined}><i style={{width: (hasBytes ? pct : 35) + '%'}}/></div>
+            <p>
+              {job.progress?.modelTitle || 'Waiting for model data'}
+              {liveEta != null ? ` · ~${formatDuration(liveEta)} left` : job.stalled ? ' · Waiting on disk I/O…' : ''}
+            </p>
           </> : populated ? <>
             <div className="archive-kicker"><Layers3 size={15}/> Archive savings</div>
             <h2>{bytes(summary.totalSavedBytes)} <small><ArrowDownRight size={17}/>{summary.savingsPct.toFixed(1)}%</small></h2>
@@ -344,32 +648,49 @@ export function ArchiveView({
       <div className="archive-path"><HardDrive size={17}/><span title={localPath(overview.storePath)}>{localPath(overview.storePath) || 'Add a library folder to set the archive location'}</span>
         <button disabled={running || busyAction} onClick={pickStoreFolder}><FolderOpen size={15}/> Change folder</button></div>
     </section>
-    {job && <section className="archive-job-card">
+    {summary.indexWarning && <Issue>{summary.indexWarning}</Issue>}
+    {job && <section className={`archive-job-card state-${job.state}`}>
       <div className="archive-job-head">
         <h2>
           {job.state === 'running'
-            ? <>{job.progress?.stage || operation}</>
+            ? <>{liveStage}</>
             : job.state === 'done'
               ? <><CheckCircle2 size={16} /> Completed</>
               : <><X size={16} /> {job.state === 'cancelled' ? 'Cancelled' : 'Failed'}</>}
         </h2>
         {job.state === 'running'
-          ? <button className="button secondary compact-button" onClick={() => { void invoke('archive_cancel').catch(err => report(String(err), true)); }}>Cancel</button>
+          ? (canCancel
+            ? <button className="button secondary compact-button" onClick={() => { void invoke('archive_cancel').catch(err => report(String(err), true)); }}>Cancel</button>
+            : <span className="subtle">Finalizing — cancellation unavailable</span>)
           : <button className="text-button" onClick={() => { void invoke('archive_clear_job').then(onRefresh).catch(err => report(String(err), true)); }}>Dismiss</button>}
       </div>
 
       {job.progress && job.state === 'running' && <>
         {job.progress.currentFile && <p className="subtle">{job.progress.currentFile}</p>}
         <div className="transfer-stats">
-          <span>{bytes(job.progress.bytesDone)} / {bytes(job.progress.bytesTotal)}</span>
-          {job.progress.speedBps > 0 && <span>{throughput(job.progress.speedBps)}</span>}
+          {hasBytes && <span>{bytes(job.progress.bytesDone)} / {bytes(job.progress.bytesTotal)}</span>}
+          {liveSpeed > 0 && <span>{throughput(liveSpeed)}</span>}
+          {liveEta != null
+            ? <span>Stage ETA: ~{formatDuration(liveEta)} left</span>
+            : job.stalled
+              ? <span>Waiting on disk I/O…</span>
+              : hasBytes && <span>Estimating time…</span>}
+          {job.elapsedSecs != null && job.elapsedSecs >= 1 && <span>Elapsed: {formatDuration(job.elapsedSecs)}</span>}
           {job.progress.dedupedSoFar > 0 && <span>Deduped: {bytes(job.progress.dedupedSoFar)}</span>}
           {job.progress.deltaChunksSoFar > 0 && <span>Delta chunks: {job.progress.deltaChunksSoFar}</span>}
         </div>
       </>}
 
-      {job.message && <p className="subtle">{job.message}</p>}
-      {job.error && <Issue>{job.error}</Issue>}
+      {job.summary && job.state === 'done' && (
+        <OperationSummaryCard summary={job.summary} onReveal={onReveal} report={report} />
+      )}
+      {job.message && !job.summary && <p className="subtle">{job.message}</p>}
+      {parsedError && <div className="op-error">
+        <Issue>{parsedError.summary}</Issue>
+        {parsedError.detail && (
+          <details className="error-details"><summary>Technical details</summary><code>{parsedError.detail}</code></details>
+        )}
+      </div>}
 
       {job.results.length > 0 && <ul className="archive-job-results">
         {job.results.map(r => {
@@ -434,10 +755,10 @@ export function ArchiveView({
               </div>
               <ChevronDown size={17}/></summary>
               <div className="archive-row-actions">
-                <button className="button primary compact-button" disabled={busy} title="Restore to original folder" onClick={() => restoreModel(m.modelId)}>
+                <button className="button primary compact-button" disabled={busy} title="Restore archived model to original or alternate folder" onClick={() => setRestoreTarget(m)}>
                   <RotateCcw size={13} /> Restore
                 </button>
-                {m.files.some(f => f.format === 'GGUF' && !/(?:^|[\\/])(?:mmproj|imatrix|dspark|dflash|mtp)[-_.\\/]/i.test(f.relPath)) && (
+                {archivedMaster(m.files) && (
                   <button className="button secondary compact-button" disabled={busy} title="Create a new quantized GGUF and keep the archive intact" onClick={() => onQuantizeArchived(m)}>
                     Quantize
                   </button>
@@ -461,6 +782,13 @@ export function ArchiveView({
           })}
         </div>
     </section>}
+    {restoreTarget && (
+      <RestoreModal
+        model={restoreTarget}
+        onClose={() => setRestoreTarget(null)}
+        onStarted={onRefresh}
+      />
+    )}
   </div>;
 }
 

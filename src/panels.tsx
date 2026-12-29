@@ -1,13 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  ArrowDownToLine, Check, ChevronDown, CircleCheck, Clock, Gauge, Plus, FolderOpen,
-  Link2, LoaderCircle, Pause, Play, Search, X
+  AlertCircle, ArrowDownToLine, Check, ChevronDown, CircleCheck, Clock, Copy, Gauge, Plus, FolderOpen,
+  Link2, LoaderCircle, Pause, Play, Search, ShieldCheck, X
 } from 'lucide-react';
 import { ModelLogo } from './model-logo';
 
 import { classifyRepoFiles, isQ4, quickVersions, type DownloadOption } from './download-classifier';
 import { Issue } from './library';
+import { formatDownloadSummaryForCopy, humanizeError } from './operation-summary';
 import { bytes, groupFiles, isActiveTransfer, localPath, transferGroupKey, type Catalog, type Repo, type Transfer } from './types';
 
 export function Modal({ title, onClose, children, className = '', keepTitleBar = false }: {
@@ -17,17 +18,27 @@ export function Modal({ title, onClose, children, className = '', keepTitleBar =
   const titleId = useId();
   useEffect(() => {
     const dialog = ref.current;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (keepTitleBar) {
       dialog?.show();
-      (dialog?.querySelector('input') ?? dialog?.querySelector('button'))?.focus();
     } else {
       dialog?.showModal();
     }
-    return () => dialog?.close();
+    // Focus an explicit autofocus input or first content input, NEVER the modal Close (X) button.
+    const preferred = dialog?.querySelector<HTMLElement>('[autofocus]')
+      ?? dialog?.querySelector<HTMLElement>('.modal-body input:not([disabled]), .dl-body input:not([disabled]), .quant-content input:not([disabled])')
+      ?? dialog;
+    preferred?.focus({ preventScroll: true });
+    return () => {
+      dialog?.close();
+      if (previousFocus && document.contains(previousFocus)) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    };
   }, [keepTitleBar]);
   return <>
     {keepTitleBar && <div className="window-modal-backdrop" aria-hidden="true" onClick={onClose}/>}
-    <dialog className={`modal ${className} ${keepTitleBar ? 'window-modal' : ''}`} ref={ref} aria-labelledby={titleId}
+    <dialog tabIndex={-1} className={`modal ${className} ${keepTitleBar ? 'window-modal' : ''}`} ref={ref} aria-labelledby={titleId}
       onKeyDown={event => { if (keepTitleBar && event.key === 'Escape') { event.stopPropagation(); onClose(); } }}
       onCancel={event => { event.preventDefault(); onClose(); }}>
       <header className="modal-head"><h2 id={titleId}>{title}</h2><button type="button" className="icon-button" aria-label="Close" onClick={onClose}><X size={17}/></button></header>
@@ -111,8 +122,8 @@ export function DownloadModel({ catalog, initialRepo = '', onClose, onFolders, o
 
   async function queue() {
     if (queueLock.current || !data || !effectiveSelection.length || catalog.offline || !ready) return;
-    if (effectiveSelection.length > 100) {
-      setError('Select at most 100 files per download batch.');
+    if (effectiveSelection.length > 512) {
+      setError('Select at most 512 files per download batch.');
       return;
     }
     queueLock.current = true;
@@ -231,6 +242,7 @@ function timeLeft(seconds: number) {
 export function TransferList({ items, report, refresh, onNew, offline }: { offline: boolean; onNew: () => void; items: Transfer[]; report: (message: string, error?: boolean) => void; refresh: () => void | Promise<void> }) {
   const [expanded, setExpanded] = useState<string>();
   const [confirmIds, setConfirmIds] = useState<string[]>();
+  const [copiedKey, setCopiedKey] = useState<string>();
   const [busy, setBusy] = useState(false);
   const actLock = useRef(false);
   const confirm = confirmIds ? items.filter(j => confirmIds.includes(j.id) && j.state !== 'complete') : undefined;
@@ -276,9 +288,35 @@ export function TransferList({ items, report, refresh, onNew, offline }: { offli
     const eta = running.length > 0 && activeRemaining > 0 && speed > 0
       ? timeLeft(activeRemaining / speed) : '—';
     const percent = total ? Math.min(100, received * 100 / total) : null;
-    const status = checking ? 'Verifying' : running.length ? 'Downloading' : active.length ? 'Queued' : failed.length ? 'Needs attention' : 'Paused';
+    const status = checking ? 'Verifying' : running.length ? 'Downloading' : active.length ? 'Queued' : failed.length ? 'Failed' : 'Paused';
+    const barClass = checking
+      ? 'tx-bar-verifying'
+      : running.length
+        ? (percent == null ? 'tx-pulse' : '')
+        : active.length
+          ? 'tx-bar-queued'
+          : failed.length
+            ? 'tx-bar-failed'
+            : 'tx-bar-paused';
+    const statusKey = checking ? 'verifying' : running.length ? 'running' : active.length ? 'queued' : failed.length ? 'failed' : 'paused';
     const open = expanded === key;
     const toggle = () => setExpanded(open ? undefined : key);
+    async function copyDoneSummary() {
+      const plain = formatDownloadSummaryForCopy({
+        title: name,
+        downloadedBytes: received,
+        verified: true,
+        fileCount: jobs.length,
+        destination: root,
+      });
+      try {
+        await navigator.clipboard.writeText(plain);
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey(k => k === key ? undefined : k), 2000);
+      } catch {
+        report('Could not copy to clipboard.', true);
+      }
+    }
     return <section className={complete ? 'tx-history' : 'tx-card'} key={key} aria-label={repo}>
       <div className="tx-head">
         <ModelLogo model={{title:name, facts:{organization:owner}}}/>
@@ -287,6 +325,9 @@ export function TransferList({ items, report, refresh, onNew, offline }: { offli
         </button>
         {complete ? <>
           <b><CircleCheck size={16}/>{bytes(received)}</b>
+          <button className="tx-icon" title="Copy download summary" aria-label={'Copy results for ' + name} onClick={() => void copyDoneSummary()}>
+            {copiedKey === key ? <Check size={15}/> : <Copy size={15}/>}
+          </button>
           <button className="tx-icon" aria-label={'Clear ' + repo + ' from history'} disabled={busy} onClick={() => void act('remove_transfers',jobs,{cancel:false})}><X size={17}/></button>
         </> : <div className="tx-buttons">
           <button disabled={busy} onClick={() => void act('transfer_action',active.length ? active : pending,{pause:!!active.length})}>
@@ -302,10 +343,18 @@ export function TransferList({ items, report, refresh, onNew, offline }: { offli
           {running.length > 0 && <><div><span><Gauge/>Speed</span><strong>{speed ? bytes(speed) : '—'}</strong>{speed > 0 && <small>/s</small>}</div>
           <div><span><Clock/>Time left</span><strong>{eta}</strong></div></>}
         </div>
-        <div className="tx-track" role="progressbar" aria-label={'Download progress for ' + name} aria-valuenow={percent == null ? undefined : Math.floor(percent)}>
-          <div className={percent == null && running.length ? 'tx-pulse' : ''} style={{width:(percent ?? 0)+'%',backgroundColor:active.length ? undefined : '#88888f'}}/>
+        <div className="tx-track" role="progressbar" aria-label={'Download progress for ' + name + ' (' + status + ')'} aria-valuenow={percent == null ? undefined : Math.floor(percent)}>
+          <div className={barClass} style={{width:(percent ?? 0)+'%'}}/>
         </div>
-        <div className="tx-status"><span>{status}{active.length > 0 && paused > 0 && ' · '+paused+' paused'}</span>
+        <div className="tx-status">
+          <span className={`tx-status-pill state-${statusKey}`}>
+            {statusKey === 'verifying' && <ShieldCheck size={14}/>}
+            {statusKey === 'paused' && <Pause size={13}/>}
+            {statusKey === 'failed' && <AlertCircle size={14}/>}
+            {statusKey === 'queued' && <Clock size={13}/>}
+            {statusKey === 'running' && <LoaderCircle size={13} className="spin"/>}
+            {status}{active.length > 0 && paused > 0 && ' · '+paused+' paused'}
+          </span>
           {percent != null && <b>{percent > 0 && percent < 1 ? '<1' : Math.floor(percent)}%</b>}
         </div>
         {failed.length > 0 && <button className="tx-error" aria-expanded={open} onClick={toggle}>
@@ -316,7 +365,7 @@ export function TransferList({ items, report, refresh, onNew, offline }: { offli
         <p><FolderOpen size={15}/>{localPath(root)}</p>
         {jobs.map((job,i) => <div className="tx-file" key={job.id}>
           <div><strong>{job.file.name}</strong><span>{job.state} · {bytes(job.state === 'complete' ? sizes[i] ?? job.received : job.received)}{job.state !== 'complete' && sizes[i] != null && ' of ' + bytes(sizes[i]!)}</span>
-          {job.error && <Issue>{job.error}</Issue>}</div>
+          {job.error && <Issue>{humanizeError(job.error).summary}</Issue>}</div>
           {job.state !== 'complete' && <>
             <button className="tx-icon" aria-label={(isActiveTransfer(job) ? 'Pause ' : 'Resume ') + job.file.name} disabled={busy}
               onClick={() => void act('transfer_action', [job], {pause:isActiveTransfer(job)})}>{isActiveTransfer(job) ? <Pause size={15}/> : <Play size={15}/>}</button>

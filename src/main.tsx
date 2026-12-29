@@ -2,7 +2,7 @@ import { UpdateNotice, useAppUpdates } from './app-updates';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  ArrowDownToLine, Archive, CircleAlert, CircleCheck, Compass,
+  ArrowDownToLine, Archive, CircleAlert, CircleCheck, Compass, Cpu,
   FolderPlus, Grid2X2, HardDrive, Layers3, List,
   LoaderCircle, Minus, Search, Settings, Square, X
 } from 'lucide-react';
@@ -14,8 +14,8 @@ import { Empty, FolderAction, Issue, ModelTile } from './library';
 import appIcon from './assets/app-icon.png';
 import { DownloadModel, TransferList } from './panels';
 import { ModelFiles } from './model-files';
-import { QuantizeModal, type QuantTarget } from './quantize-modal';
-import { basename, bytes, drive, emptyCatalog, group, isActiveTransfer, transferGroupKey, type ArchiveOverview, type Catalog, type Model, type Transfer } from './types';
+import { QuantizeModal, type QuantJobStatus, type QuantTarget, type QuantToolInfo } from './quantize-modal';
+import { archivedMaster, basename, bytes, drive, emptyCatalog, formatVolumeLabel, group, isActiveTransfer, isMacPlatform, transferGroupKey, type ArchiveOverview, type Catalog, type Model, type Transfer } from './types';
 import './style.css';
 import './workspace.css';
 import { SortMenu } from './sort-menu';
@@ -71,11 +71,15 @@ function App() {
   const [archiveOverview, setArchiveOverview] = useState<ArchiveOverview>();
   const [archivePickerInitial, setArchivePickerInitial] = useState<string[] | null>(null);
   const [quantTarget, setQuantTarget] = useState<QuantTarget | null>(null);
+  const [quantJob, setQuantJob] = useState<QuantJobStatus | null>(null);
+  const lastQuantState = useRef<string | undefined>(undefined);
+  const quantTargetRef = useRef<QuantTarget | null>(null);
+  useEffect(() => { quantTargetRef.current = quantTarget; }, [quantTarget]);
   const [page, setPage] = useState(() => localStorage.getItem('setupComplete') ? 'library' : 'launch');
   const [compact, setCompact] = useState(() => localStorage.getItem('sidebar') === 'compact');
   const [layout, setLayout] = useState(() => localStorage.getItem('layout') === 'list' ? 'list' : 'grid');
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState('recent');
+  const [sort, setSort] = useState(() => localStorage.getItem('sort') || 'recent');
   const [selected, setSelected] = useState<string>();
   const [category, setCategory] = useState<Category | ''>('');
 
@@ -87,6 +91,8 @@ function App() {
   const [connectionError, setConnectionError] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(72);
   const revision = useRef(0);
+  const archiveRevision = useRef(0);
+  const lastTransfersSig = useRef('');
   const connectedRef = useRef(false);
   const search = useRef<HTMLInputElement>(null);
   const contents = useRef<HTMLElement>(null);
@@ -107,8 +113,14 @@ function App() {
   }, []);
   const lastPollError = useRef('');
   const refreshTransfers = useCallback(async () => {
-    try { setTransfers(await invoke<Transfer[]>('transfer_list')); }
-    catch (error) {
+    try {
+      const next = await invoke<Transfer[]>('transfer_list');
+      const sig = next.length === 0 ? '' : JSON.stringify(next);
+      if (sig !== lastTransfersSig.current) {
+        lastTransfersSig.current = sig;
+        setTransfers(next);
+      }
+    } catch (error) {
       const msg = String(error);
       if (connectedRef.current && lastPollError.current !== msg) {
         lastPollError.current = msg;
@@ -116,12 +128,20 @@ function App() {
       }
     }
   }, [showToast]);
-  const refreshArchives = useCallback(async () => {
+  const refreshArchives = useCallback(async (force = true) => {
     try {
-      setArchiveOverview(await invoke<ArchiveOverview>('archive_store_info'));
+      const next = await invoke<ArchiveOverview | null>('archive_store_info', {
+        revision: force ? undefined : archiveRevision.current || undefined,
+        force,
+      });
+      if (next) {
+        if (typeof next.revision === 'number') {
+          archiveRevision.current = next.revision;
+        }
+        setArchiveOverview(next);
+      }
       lastPollError.current = '';
-    }
-    catch (error) {
+    } catch (error) {
       const msg = String(error);
       if (connectedRef.current && lastPollError.current !== msg) {
         lastPollError.current = msg;
@@ -130,25 +150,122 @@ function App() {
     }
   }, [showToast]);
 
+  const refreshQuantJob = useCallback(async () => {
+    try {
+      const info = await invoke<QuantToolInfo>('quant_tool_info');
+      const nextJob = info.job ?? null;
+      const prev = lastQuantState.current;
+      lastQuantState.current = nextJob?.state;
+      setQuantJob(nextJob);
+      if (prev === 'running' && nextJob && nextJob.state !== 'running') {
+        void refresh();
+        if (!quantTargetRef.current) {
+          if (nextJob.state === 'done') {
+            showToast(`Quantization complete: ${nextJob.modelTitle} (${nextJob.recipeName}).`);
+          } else if (nextJob.state === 'failed') {
+            showToast(`Quantization failed: ${nextJob.error || nextJob.modelTitle}`, true);
+          } else if (nextJob.state === 'cancelled') {
+            showToast(`Quantization cancelled for ${nextJob.modelTitle}.`);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal; quant modal surfaces explicit tool errors when opened.
+    }
+  }, [refresh, showToast]);
+
+  const quantFinished = useCallback(async () => { await refresh(); await refreshQuantJob(); }, [refresh, refreshQuantJob]);
+  const activeWorkRef = useRef({ archiveRunning: false, downloadsActive: false, scanning: false, quantRunning: false });
+  useEffect(() => {
+    activeWorkRef.current = {
+      archiveRunning: archiveOverview?.job?.state === 'running',
+      downloadsActive: transfers.some(isActiveTransfer),
+      scanning: catalog.scanning,
+      quantRunning: quantJob?.state === 'running',
+    };
+  }, [archiveOverview?.job?.state, transfers, catalog.scanning, quantJob?.state]);
+
+  // Initial load of catalog, transfers, archive overview, and active quant job (once on mount)
+  useEffect(() => {
+    void Promise.all([refresh(), refreshTransfers(), refreshArchives(true), refreshQuantJob()]);
+  }, [refresh, refreshTransfers, refreshArchives, refreshQuantJob]);
+
+  // Adaptive polling: fast (850ms) ONLY while work is active; calm (2500ms) in-memory catalog check when idle,
+  // with ZERO recurring archive manifest/pack_index polling while idle.
   useEffect(() => {
     let stopped = false;
     let timer = 0;
     async function poll() {
-      await Promise.all([refresh(), refreshTransfers(), refreshArchives()]);
-      if (!stopped) timer = window.setTimeout(poll, 850);
+      const { archiveRunning, downloadsActive, quantRunning } = activeWorkRef.current;
+      const tasks: Promise<void>[] = [refresh()];
+      if (downloadsActive) tasks.push(refreshTransfers());
+      if (archiveRunning) tasks.push(refreshArchives(false));
+      if (quantRunning) tasks.push(refreshQuantJob());
+      await Promise.all(tasks);
+      if (!stopped) {
+        const busyNow = activeWorkRef.current.archiveRunning
+          || activeWorkRef.current.downloadsActive
+          || activeWorkRef.current.scanning
+          || activeWorkRef.current.quantRunning;
+        timer = window.setTimeout(poll, busyNow ? 850 : 2500);
+      }
     }
-    void poll();
+    timer = window.setTimeout(poll, 850);
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [refresh, refreshTransfers, refreshArchives]);
+  }, [refresh, refreshTransfers, refreshArchives, refreshQuantJob]);
+
+  // Refresh archive store metadata (lightweight fingerprint check) when navigating to Archives/Storage,
+  // when archiveStore path changes, or when the window regains focus on the Archives page.
+  useEffect(() => {
+    if (page === 'archives' || page === 'storage') {
+      void refreshArchives(true);
+    } else if (page === 'downloads') {
+      void refreshTransfers();
+    }
+  }, [page, catalog.archiveStore, refreshArchives, refreshTransfers]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (page === 'archives' || page === 'storage') {
+        void refreshArchives(true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [page, refreshArchives]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(undefined), toast.error ? 8500 : 4000);
     return () => window.clearTimeout(timer);
   }, [toast]);
+  const pendingFocusSearch = useRef(false);
+  useEffect(() => {
+    if (pendingFocusSearch.current && (page === 'library' || page.startsWith('folder:'))) {
+      pendingFocusSearch.current = false;
+      window.requestAnimationFrame(() => {
+        search.current?.focus();
+        search.current?.select();
+      });
+    }
+  }, [page]);
   useEffect(() => {
     function keys(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) {
-        event.preventDefault(); search.current?.focus(); search.current?.select();
+        event.preventDefault();
+        if (search.current) {
+          search.current.focus();
+          search.current.select();
+          return;
+        }
+        const pageSearch = document.querySelector<HTMLInputElement>('main input[type="search"]');
+        if (pageSearch) {
+          pageSearch.focus();
+          pageSearch.select();
+          return;
+        }
+        pendingFocusSearch.current = true;
+        setPage('library');
+        setSelected(undefined);
       }
     }
     window.addEventListener('keydown', keys);
@@ -160,7 +277,8 @@ function App() {
   const catalogWithError = catalog as Catalog & { error?: string | null };
   const downloadsActive = new Set(transfers.filter(isActiveTransfer).map(transferGroupKey)).size;
   const archiveRunning = archiveOverview?.job?.state === 'running';
-  const updates = useAppUpdates(connected && !connectionError && !catalog.offline, downloadsActive > 0 || archiveRunning, page === 'settings', showToast);
+  const quantRunning = quantJob?.state === 'running';
+  const updates = useAppUpdates(connected && !connectionError && !catalog.offline, downloadsActive > 0 || archiveRunning || quantRunning, page === 'settings', showToast);
   const archivedCount = archiveOverview?.summary.modelCount ?? 0;
   const navStatus: Record<string, string> = {
     archives: archiveRunning ? 'In progress' : archivedCount ? `${archivedCount} archived ${archivedCount === 1 ? 'model' : 'models'}` : '',
@@ -214,7 +332,8 @@ function App() {
     });
   }, [scopes, deferredQuery, sort, category]);
   const activeModel = libraryPage && selected ? matches.find(model => model.id === selected) : undefined;
-  const [selectedDrive, setSelectedDrive] = useState('');
+  const [selectedDrive, setSelectedDrive] = useState(() => localStorage.getItem('drive') || '');
+  useEffect(() => { if (selectedDrive) localStorage.setItem('drive', selectedDrive); }, [selectedDrive]);
   const volumes = [...new Set(catalog.roots.map(root => drive(root.path)))];
   if (archiveOverview?.summary.totalPhysicalBytes) {
     const archiveDrive = drive(archiveOverview.storePath);
@@ -268,7 +387,7 @@ function App() {
               : <div className="loading" role="status"><LoaderCircle size={20} className="spin"/>Loading your library…</div>)}
             {libraryPage && !start && <header className="page-header library-header"><div className={page === 'library' ? 'sr-only' : undefined}><h1>{title}</h1></div>
               <div className="page-actions">
-                <div className="search"><Search size={19}/><input ref={search} type="search" aria-label="Search models or publishers"
+                <div className="search" title={`Search (${isMacPlatform() ? '⌘K' : 'Ctrl+K'})`}><Search size={19}/><input ref={search} type="search" aria-label="Search models or publishers"
                   placeholder="Search your library…" value={query} onChange={event => setQuery(event.target.value)}/>
                   {query && <button className="icon-button" aria-label="Clear search" onClick={() => { setQuery(''); search.current?.focus(); }}><X size={15}/></button>}</div>
                   <div className="category-bar" aria-label="Model categories">{categories.map(name =>
@@ -289,7 +408,7 @@ function App() {
                   )}
                 </span>
                 <div className="library-controls">
-                  <SortMenu value={sort} onChange={setSort}/>
+                  <SortMenu value={sort} onChange={value => { setSort(value); localStorage.setItem('sort', value); }}/>
                   <div className="view-switch" aria-label="Library layout">
                     <button className={layout === 'grid' ? 'active' : ''} aria-label="Grid view" title="Grid view" aria-pressed={layout === 'grid'} onClick={() => { setLayout('grid'); localStorage.setItem('layout', 'grid'); }}><Grid2X2 size={15}/></button>
                     <button className={layout === 'list' ? 'active' : ''} aria-label="List view" title="List view" aria-pressed={layout === 'list'} onClick={() => { setLayout('list'); localStorage.setItem('layout', 'list'); }}><List size={17}/></button>
@@ -303,11 +422,17 @@ function App() {
                   <div className={layout === 'grid' ? 'model-grid' : 'model-list'}>{matches.slice(0, visibleLimit).map(model =>
                     <ModelTile key={model.id} model={model} list={layout === 'list'} selected={activeModel?.id === model.id}
                       onFiles={() => setSelected(model.id)} onArchive={() => setArchivePickerInitial([model.id])}
-                      onQuantize={() => setQuantTarget({
-                        title: model.title,
-                        repo: model.repo?.id || model.profile.repo || null,
-                        files: model.variants.flatMap(v => v.files).map(f => f.path),
-                      })}
+                      onQuantize={() => {
+                        const ggufVariant = model.variants.find(v => v.format === 'GGUF' && !v.missing);
+                        if (!ggufVariant) { showToast('Download all GGUF shards before quantizing.', true); return; }
+                        setQuantTarget({
+                          title: model.title,
+                          repo: model.repo?.id || model.profile.repo || null,
+                          files: (ggufVariant ? ggufVariant.files : model.variants.flatMap(v => v.files)).map(f => f.path),
+                          sourcePrecision: ggufVariant?.quantization || model.facts.quantization || null,
+                          sourceBytes: ggufVariant?.size || model.size,
+                        });
+                      }}
                       onReveal={path => invoke('reveal_file', { path }).catch(error => showToast(String(error), true))}/>)}</div>
                   {matches.length > visibleLimit && <button className="button secondary show-more" onClick={() => setVisibleLimit(visibleLimit + 72)}>Show more models</button>}
                 </> : query || (category && models.length > 0) ? <Empty title="No matching models" description="Try another search or category."
@@ -335,7 +460,10 @@ function App() {
                 repo: null,
                 files: [],
                 archivedModelId: m.modelId,
+                sourcePrecision: archivedMaster(m.files)?.precision,
+                sourceBytes: m.originalBytes,
               })}
+              onReveal={path => invoke('reveal_file', { path }).catch(error => showToast(String(error), true))}
               onRefresh={async () => { await refreshArchives(); await refresh(); }}
               report={showToast}
             />}
@@ -351,14 +479,33 @@ function App() {
         </main>
       </div>
     </div>}
-    {!setup && driveName && <footer className="storage-status" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
-      <button className="drive-footer" onClick={() => navigate('storage')} title="Storage usage">
-        <span className="drive-label"><HardDrive size={20} strokeWidth={1.55}/><strong>{driveName ? `${driveName} Drive` : 'Storage'}</strong></span>
+    {!setup && (driveName || quantJob) && <footer className="storage-status" inert={!!activeModel || downloadRepo !== null || archivePickerInitial !== null || quantTarget !== null}>
+      {driveName && <button className="drive-footer" onClick={() => navigate('storage')} title="Storage usage">
+        <span className="drive-label"><HardDrive size={20} strokeWidth={1.55}/><strong>{formatVolumeLabel(driveName)} ›</strong></span>
         <span className="drive-summary">{driveInfo
           ? `${bytes(driveInfo.total - driveInfo.free)} / ${bytes(driveInfo.total)}  •  ${bytes(driveInfo.free)} free`
           : bytes(indexedSize) + ' indexed'} </span>
         <span className="drive-track" aria-hidden="true"><i style={{ width: `${driveRatio || 0}%` }}/></span>
-      </button>
+      </button>}
+      {quantJob && (
+        <button
+          type="button"
+          className={`quant-footer-pill state-${quantJob.state}`}
+          title="View quantization job details"
+          onClick={() => setQuantTarget({
+            title: quantJob.modelTitle,
+            files: [],
+            sourcePrecision: quantJob.sourcePrecision,
+            sourceBytes: quantJob.sourceBytes,
+          })}
+        >
+          {quantJob.state === 'running'
+            ? <><LoaderCircle size={13} className="spin"/> Quantizing {quantJob.recipeName} · {quantJob.percent.toFixed(0)}%</>
+            : quantJob.state === 'done'
+              ? <><CircleCheck size={13}/> Quantized {quantJob.recipeName}</>
+              : <><Cpu size={13}/> Quantize {quantJob.state}</>}
+        </button>
+      )}
       {catalog.scanning && !start && <span className="scan-status" role="status"><LoaderCircle size={14} className="spin"/> Scanning…</span>}
     </footer>}
     {activeModel && <ModelFiles key={activeModel.id} model={activeModel} models={models} revision={catalog.revision}
@@ -377,8 +524,9 @@ function App() {
     {quantTarget && <QuantizeModal
       target={quantTarget}
       offline={catalog.offline}
-      onClose={() => setQuantTarget(null)}
-      onFinished={refresh}
+      onClose={() => { setQuantTarget(null); void refreshQuantJob(); }}
+      onFinished={quantFinished}
+      onReveal={path => invoke('reveal_file', { path }).catch(error => showToast(String(error), true))}
       report={showToast}
     />}
     {downloadRepo !== null && <DownloadModel catalog={catalog} initialRepo={downloadRepo} onClose={() => setDownloadRepo(null)} onFolders={chooseFolders}

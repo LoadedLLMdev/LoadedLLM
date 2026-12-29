@@ -6,9 +6,9 @@ use crate::{
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read},
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -94,9 +94,53 @@ const MAX_SCAN_DEPTH: usize = 64;
 #[derive(Default)]
 pub struct ScanResult {
     pub records: Vec<Record>,
+    /// Fatal root-folder issue (missing/disconnected drive, changed root identity,
+    /// unreadable root folder, or traversal/index budget exceeded). Never set for
+    /// individual skipped files, symlinks, junctions, or locked entries.
     pub issue: Option<String>,
+    /// Count of individual entries skipped due to locks, permissions, links, or races.
+    pub skipped: usize,
     pub identity: Option<FileId>,
     pub space: Option<(u64, u64)>,
+}
+
+enum VisitError {
+    Budget(String),
+    Io(io::Error),
+}
+
+fn is_entries_budget_error(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::Other && err.to_string().contains("budget")
+}
+
+/// Returns true only for transient accessibility/lock errors (sharing violation, lock
+/// violation, permission denied, busy) where a previously indexed file or directory
+/// should be preserved rather than dropped. Returns false for NotFound or security
+/// rejections (symlinks, junctions, hardlinks, mount crossings).
+fn is_transient_access_error(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+        if matches!(err.raw_os_error(), Some(5 | 32 | 33)) {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        if matches!(
+            err.raw_os_error(),
+            Some(libc::EACCES | libc::EPERM | libc::EBUSY)
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Scan<'a> {
@@ -107,15 +151,48 @@ struct Scan<'a> {
     budget: &'a mut usize,
     remaining: usize,
     records: Vec<Record>,
-    unreadable: usize,
+    skipped: usize,
 }
 
 impl Scan<'_> {
-    fn visit(&mut self, dir: &Arc<Directory>, depth: usize) -> io::Result<()> {
-        if depth > MAX_SCAN_DEPTH || self.remaining == 0 || *self.budget == 0 {
-            return Err(io::Error::other("Library traversal budget exceeded"));
+    fn preserve_record(&mut self, record: &Record) -> Result<(), VisitError> {
+        let mut preserved = record.clone();
+        preserved.root.clone_from(&self.root.path);
+        let size = metadata::encode(&preserved, *self.budget)
+            .map_err(|e| VisitError::Budget(e.to_string()))?
+            .len();
+        *self.budget -= size;
+        self.records.push(preserved);
+        Ok(())
+    }
+
+    fn preserve_subtree(&mut self, dir_path: &Path) -> Result<(), VisitError> {
+        for record in self.known.values() {
+            if record.root == self.root.path
+                && record.root_id == Some(self.root_id)
+                && Path::new(&record.path).starts_with(dir_path)
+            {
+                self.preserve_record(record)?;
+            }
         }
-        let entries = dir.entries(self.remaining.min(MAX_DIRECTORY_ENTRIES))?;
+        Ok(())
+    }
+
+    fn visit(&mut self, dir: &Arc<Directory>, depth: usize) -> Result<(), VisitError> {
+        if depth > MAX_SCAN_DEPTH || self.remaining == 0 || *self.budget == 0 {
+            return Err(VisitError::Budget(
+                "Library traversal budget exceeded".into(),
+            ));
+        }
+        let entries = dir
+            .entries(self.remaining.min(MAX_DIRECTORY_ENTRIES))
+            .map_err(|e| {
+                if is_entries_budget_error(&e) {
+                    VisitError::Budget(e.to_string())
+                } else {
+                    VisitError::Io(e)
+                }
+            })?;
         self.remaining -= entries.len();
         let sidecar = formats::read_sidecar(dir);
         let stamp = sidecar.as_ref().map(|(_, stamp, _)| *stamp);
@@ -130,15 +207,31 @@ impl Scan<'_> {
                 if self.archive.is_some_and(|archive| {
                     crate::model::display_path(&path.to_string_lossy())
                         .eq_ignore_ascii_case(&archive.to_string_lossy())
-                }) || entry.name.to_string_lossy().starts_with(".llma-quant-tmp-") {
+                }) || entry.name.to_string_lossy().starts_with(".llma-quant-tmp-")
+                {
                     continue;
                 }
-                if dir
-                    .child(&entry.name, false)
-                    .and_then(|child| self.visit(&child, depth + 1))
-                    .is_err()
-                {
-                    self.unreadable += 1;
+                match dir.child(&entry.name, false) {
+                    Ok(child) => match self.visit(&child, depth + 1) {
+                        Ok(()) => {}
+                        Err(VisitError::Budget(msg)) => return Err(VisitError::Budget(msg)),
+                        Err(VisitError::Io(err)) => {
+                            if err.kind() != io::ErrorKind::NotFound {
+                                self.skipped += 1;
+                                if is_transient_access_error(&err) {
+                                    self.preserve_subtree(&path)?;
+                                }
+                            }
+                        }
+                    },
+                    Err(err) => {
+                        if err.kind() != io::ErrorKind::NotFound {
+                            self.skipped += 1;
+                            if is_transient_access_error(&err) {
+                                self.preserve_subtree(&path)?;
+                            }
+                        }
+                    }
                 }
                 continue;
             }
@@ -146,15 +239,39 @@ impl Scan<'_> {
             let Some(format) = file_format(&path) else {
                 continue;
             };
-            let Ok(file) = dir.file(&entry.name, FileAccess::Read) else {
-                self.unreadable += 1;
-                continue;
-            };
-            let (Ok(meta), Ok(id)) = (file.metadata(), file_id(&file)) else {
-                self.unreadable += 1;
-                continue;
-            };
             let key = path_key(&path);
+            let file = match dir.file(&entry.name, FileAccess::Read) {
+                Ok(file) => file,
+                Err(err) => {
+                    if err.kind() != io::ErrorKind::NotFound {
+                        self.skipped += 1;
+                        if is_transient_access_error(&err) {
+                            if let Some(existing) = self.known.get(&key).filter(|r| {
+                                r.root == self.root.path && r.root_id == Some(self.root_id)
+                            }) {
+                                self.preserve_record(existing)?;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
+            let (meta, id) = match (file.metadata(), file_id(&file)) {
+                (Ok(meta), Ok(id)) => (meta, id),
+                (Err(err), _) | (_, Err(err)) => {
+                    if err.kind() != io::ErrorKind::NotFound {
+                        self.skipped += 1;
+                        if is_transient_access_error(&err) {
+                            if let Some(existing) = self.known.get(&key).filter(|r| {
+                                r.root == self.root.path && r.root_id == Some(self.root_id)
+                            }) {
+                                self.preserve_record(existing)?;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
             let write_stamp = write_stamp(&meta);
             let existing = self.known.get(&key);
             let record = if let Some(record) = existing.filter(|record| {
@@ -209,7 +326,9 @@ impl Scan<'_> {
                     ..Record::default()
                 }
             };
-            let size = metadata::encode(&record, *self.budget)?.len();
+            let size = metadata::encode(&record, *self.budget)
+                .map_err(|e| VisitError::Budget(e.to_string()))?
+                .len();
             *self.budget -= size;
             self.records.push(record);
         }
@@ -252,20 +371,17 @@ pub fn scan_root_excluding(root: &Root, known: &BTreeMap<String, Record>, budget
         budget,
         remaining: MAX_SCAN_ENTRIES,
         records: Vec::new(),
-        unreadable: 0,
+        skipped: 0,
     };
-    let error = scan.visit(&directory, 0).err();
-    let issue = error.map(|e| e.to_string()).or_else(|| {
-        (scan.unreadable > 0).then(|| {
-            format!(
-                "Skipped {} inaccessible, linked, or out-of-budget entries.",
-                scan.unreadable
-            )
-        })
-    });
+    let issue = match scan.visit(&directory, 0) {
+        Ok(()) => None,
+        Err(VisitError::Budget(msg)) => Some(msg),
+        Err(VisitError::Io(err)) => Some(format!("This folder could not be read: {err}")),
+    };
     ScanResult {
         records: scan.records,
         issue,
+        skipped: scan.skipped,
         identity: Some(id),
         space: directory.space().ok(),
     }
@@ -324,7 +440,9 @@ pub fn sha256(file: &mut File) -> io::Result<String> {
     }
 }
 
+#[cfg(test)]
 fn sample(file: &mut File, size: u64) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
     let mut hash = Sha256::new();
     let width = 16_384u64.min(size);
     let mut buffer = vec![0u8; width as usize];
@@ -336,15 +454,16 @@ fn sample(file: &mut File, size: u64) -> io::Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+#[cfg(test)]
 pub fn detect_duplicates(files: &mut BTreeMap<String, Record>) {
-    let mut sizes: HashMap<u64, Vec<String>> = HashMap::new();
+    let mut sizes: std::collections::HashMap<u64, Vec<String>> = std::collections::HashMap::new();
     for file in files.values() {
         if file.size > 0 {
             sizes.entry(file.size).or_default().push(file.path.clone());
         }
     }
     for (size, paths) in sizes.into_iter().filter(|(_, paths)| paths.len() > 1) {
-        let mut samples: HashMap<String, Vec<String>> = HashMap::new();
+        let mut samples: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
         for path in paths {
             let record = files.get_mut(&path).unwrap();
             if record.sample.is_none() {

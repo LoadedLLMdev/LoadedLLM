@@ -89,6 +89,7 @@ pub struct RemoteFile {
 pub struct Root {
     pub path: String,
     pub issue: Option<String>,
+    pub skipped: usize,
     pub identity: Option<FileId>,
 }
 
@@ -110,6 +111,7 @@ pub struct Download {
     pub staging_id: Option<FileId>,
     pub staging_parent: Option<FileId>,
     pub root_id: Option<FileId>,
+    pub recovery_tracked: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

@@ -41,7 +41,7 @@ try {
     node node_modules/@tauri-apps/cli/tauri.js signer sign -f $Key --app-version $version $path | Out-Null
     $sig = (Get-Content "$path.sig" -Raw).Trim()
     $comment = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sig))
-    if ($comment -notmatch "(?m)(?:^|\s)version:$([regex]::Escape($version))(?:\s|$)") { throw 'Missing signed app version.' }
+    if ($comment -notmatch "(?m)^trusted comment:(?:.*\s)version:$([regex]::Escape($version))(?:\s|$)") { throw 'Missing signed app version.' }
     foreach ($platform in @('darwin-aarch64','windows-x86_64')) {
         $feed.platforms[$platform] = @{signature=$sig; url=$url}
     }

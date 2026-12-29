@@ -91,3 +91,5 @@
   .update-notice {animation:update-in .18s ease-out}
   @keyframes update-in {from {opacity:0;transform:translateY(8px)}}
 }
+.pref-notices summary { cursor:pointer; font-weight:600 }
+.pref-notices pre { max-height:45vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; font:13px/1.5 monospace }

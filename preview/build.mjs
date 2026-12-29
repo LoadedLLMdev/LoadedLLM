@@ -36,7 +36,7 @@ async function render() {
   const csp = [
     "default-src 'none'",
     `script-src ${sha256(sampleText)} ${sha256(appText)}`,
-    `style-src ${sha256(styleText)} 'unsafe-hashes'`,
+    `style-src ${sha256(styleText)}`,
     "style-src-attr 'unsafe-inline'",
     "img-src data:",
     "font-src data:",

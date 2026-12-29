@@ -16,8 +16,56 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const DEFAULT_LOCK_RETRY_TIMEOUT: Duration = Duration::from_millis(2500);
+const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+
+fn is_lock_contention(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION (32) or ERROR_LOCK_VIOLATION (33)
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::EWOULDBLOCK | libc::EAGAIN)
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn acquire_library_lock(directory: &Directory, timeout: Duration) -> Result<File, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match directory.file(OsStr::new("library.lock"), FileAccess::Lock) {
+            Ok(lock) => return Ok(lock),
+            Err(error) if is_lock_contention(&error) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(
+                        "LoadedLLM is already running and using this library. Switch to the open window or close it before launching LoadedLLM again."
+                            .into(),
+                    );
+                }
+                thread::sleep(LOCK_RETRY_INTERVAL.min(deadline.saturating_duration_since(now)));
+            }
+            Err(error) => {
+                return Err(format!("Could not safely lock the library: {error}"));
+            }
+        }
+    }
+}
 
 pub struct Inner {
     pub catalog: Catalog,
@@ -29,6 +77,7 @@ pub struct Library {
     pub inner: Mutex<Inner>,
     pub data_dir: PathBuf,
     pub archive: Mutex<crate::archive::ArchiveState>,
+    pub archive_refresh: Mutex<()>,
     pub quant: Mutex<crate::quantize::QuantState>,
     credential_lock: Mutex<()>,
     database: Database,
@@ -92,11 +141,16 @@ fn select_archive_store(cat: &mut Catalog, data_dir: &Path) {
 
 impl Library {
     pub fn open(dir: PathBuf) -> Result<Arc<Self>, String> {
+        Self::open_with_lock_timeout(dir, DEFAULT_LOCK_RETRY_TIMEOUT)
+    }
+
+    pub fn open_with_lock_timeout(
+        dir: PathBuf,
+        lock_timeout: Duration,
+    ) -> Result<Arc<Self>, String> {
         let directory = Directory::create_tree(&dir).map_err(|error| error.to_string())?;
         let _ = directory.restrict_private();
-        let lock = directory
-            .file(OsStr::new("library.lock"), FileAccess::Lock)
-            .map_err(|error| format!("Could not safely lock the library: {error}"))?;
+        let lock = acquire_library_lock(&directory, lock_timeout)?;
         let (database, mut catalog) = Database::open(directory)?;
         select_archive_store(&mut catalog, &dir);
         for card in catalog.cards.values_mut() {
@@ -117,6 +171,7 @@ impl Library {
             }),
             data_dir: dir,
             archive: Mutex::new(crate::archive::ArchiveState::default()),
+            archive_refresh: Mutex::new(()),
             quant: Mutex::new(crate::quantize::QuantState::default()),
             credential_lock: Mutex::new(()),
             database,
@@ -260,6 +315,9 @@ impl Library {
     }
 
     pub fn request_scan(self: &Arc<Self>, manual: bool) {
+        if crate::updates::is_updating() {
+            return;
+        }
         if manual {
             self.pending.store(true, Ordering::Release);
         }
@@ -295,6 +353,11 @@ impl Library {
         });
     }
 
+    #[cfg(test)]
+    pub fn scan_now(&self) -> Result<(), String> {
+        self.scan()
+    }
+
     fn scan(&self) -> Result<(), String> {
         let (roots, known) = {
             let inner = self.inner.lock().unwrap();
@@ -319,7 +382,7 @@ impl Library {
             if let Some((free, total)) = scan.space {
                 drives.insert(drive_key(&root.path), DriveSpace { free, total });
             }
-            root_states.insert(root.path.clone(), (scan.issue, scan.identity));
+            root_states.insert(root.path.clone(), (scan.issue, scan.skipped, scan.identity));
             scanned.extend(
                 scan.records
                     .into_iter()
@@ -338,8 +401,10 @@ impl Library {
             || roots.iter().any(|root| {
                 root_states
                     .get(&root.path)
-                    .is_some_and(|(issue, identity)| {
-                        issue != &root.issue || (root.identity.is_none() && identity.is_some())
+                    .is_some_and(|(issue, skipped, identity)| {
+                        issue != &root.issue
+                            || *skipped != root.skipped
+                            || (root.identity.is_none() && identity.is_some())
                     })
             })
         {
@@ -347,8 +412,9 @@ impl Library {
                 cat.files
                     .retain(|_, file| !root_states.contains_key(&file.root));
                 for root in &mut cat.roots {
-                    if let Some((issue, identity)) = root_states.get(&root.path) {
+                    if let Some((issue, skipped, identity)) = root_states.get(&root.path) {
                         root.issue.clone_from(issue);
+                        root.skipped = *skipped;
                         root.identity = root.identity.or(*identity);
                     }
                 }
@@ -370,26 +436,6 @@ impl Library {
                     if let Some(file) = job.local_path.as_ref().and_then(|path| cat.files.get(path))
                     {
                         cat.automatic.insert(file.group.clone(), job.repo.clone());
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        let mut hashed = scanned;
-        scanner::detect_duplicates(&mut hashed);
-        if hashed.values().any(|file| {
-            file.sample != known.get(&file.path).and_then(|r| r.sample.clone())
-                || file.hash != known.get(&file.path).and_then(|r| r.hash.clone())
-        }) {
-            self.edit(|cat| {
-                for (path, file) in hashed {
-                    if let Some(current) = cat.files.get_mut(&path).filter(|r| {
-                        r.file_id == file.file_id
-                            && r.write_stamp == file.write_stamp
-                            && r.size == file.size
-                    }) {
-                        current.sample = file.sample;
-                        current.hash = file.hash;
                     }
                 }
                 Ok(())
@@ -521,6 +567,7 @@ impl Library {
                         cat.files.retain(|_, file| file.root != root.path);
                         root.identity = Some(id);
                         root.issue = None;
+                        root.skipped = 0;
                         added += 1;
                     }
                     continue;
@@ -534,6 +581,7 @@ impl Library {
                 cat.roots.push(Root {
                     path,
                     issue: None,
+                    skipped: 0,
                     identity: Some(id),
                 });
                 added += 1;
@@ -541,6 +589,7 @@ impl Library {
             select_archive_store(cat, &self.data_dir);
             Ok(added)
         })?;
+        crate::archive::invalidate_cache(self);
         self.request_scan(true);
         Ok(count)
     }
@@ -584,14 +633,21 @@ impl Record {
     }
 }
 
-pub fn watcher(library: &Arc<Library>) {
+pub fn watcher(library: &Arc<Library>, isolated: bool) {
     let library = Arc::clone(library);
     thread::spawn(move || {
-        library.load_token(false);
+        if !isolated {
+            library.load_token(false);
+            crate::source_update::cleanup_old_backups();
+        }
+        crate::quantize::cleanup_abandoned_temps(&library.data_dir);
         crate::transfers::finish_interrupted_cancellations(&library);
         library.request_scan(true);
         loop {
             thread::sleep(Duration::from_secs(12));
+            if crate::updates::is_updating() {
+                continue;
+            }
             if !library.inner.lock().unwrap().catalog.roots.is_empty() {
                 library.request_scan(false);
             }

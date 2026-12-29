@@ -144,6 +144,13 @@ impl Directory {
         if !path.is_absolute() {
             return Err(bad("Choose an absolute directory path"));
         }
+        // Map only Apple's fixed system aliases. All physical components still use O_NOFOLLOW.
+        #[cfg(target_os = "macos")]
+        let physical = ["/var", "/tmp", "/etc"].iter().find_map(|alias| {
+            path.strip_prefix(alias).ok().map(|tail| Path::new("/private").join(&alias[1..]).join(tail))
+        });
+        #[cfg(target_os = "macos")]
+        let path = physical.as_deref().unwrap_or(path);
         let root_c = CString::new("/").unwrap();
         let root_fd = unsafe {
             libc::open(

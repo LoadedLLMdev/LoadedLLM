@@ -46,6 +46,13 @@ fn vault<T>(interactive: bool, op: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
+pub(crate) fn wipe_string(s: &mut String) {
+    unsafe {
+        wipe_bytes(s.as_bytes_mut());
+    }
+    s.clear();
+}
+
 fn wipe_bytes(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
         unsafe {
@@ -267,24 +274,29 @@ fn migrate(store: &impl Store, dir: &Directory) -> Result<Option<String>> {
     }
     if let Some(mut file) = legacy(dir, "hf_token")? {
         let mut raw = String::new();
-        (&mut file)
+        let read_res = (&mut file)
             .take(513)
             .read_to_string(&mut raw)
-            .map_err(|_| LEGACY)?;
-        if raw.len() > 512 {
-            return Err(LEGACY);
-        }
-        let token = valid(raw.trim()).map_err(|_| LEGACY)?;
-        match saved.as_deref() {
-            Some(existing) if token != existing => return Err(LEGACY),
-            Some(_) => (),
-            None => {
-                save(store, token)?;
-                saved = Some(token.to_owned());
+            .map_err(|_| LEGACY);
+        let migrate_res = read_res.and_then(|_| {
+            if raw.len() > 512 {
+                return Err(LEGACY);
             }
-        }
-        dir.delete_file(&file, OsStr::new("hf_token"))
-            .map_err(|_| LEGACY)?;
+            let token = valid(raw.trim()).map_err(|_| LEGACY)?;
+            match saved.as_deref() {
+                Some(existing) if token != existing => return Err(LEGACY),
+                Some(_) => (),
+                None => {
+                    save(store, token)?;
+                    saved = Some(token.to_owned());
+                }
+            }
+            dir.delete_file(&file, OsStr::new("hf_token"))
+                .map_err(|_| LEGACY)?;
+            Ok(())
+        });
+        wipe_string(&mut raw);
+        migrate_res?;
     }
     // An interrupted write is not an authorized token. Never promote a stale temp file.
     cleanup(dir, "hf_token.tmp")?;

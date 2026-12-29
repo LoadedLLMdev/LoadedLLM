@@ -54,7 +54,7 @@ fn realistic_bf16(n_weights: usize, seed: u64) -> Vec<u8> {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             s += ((x >> 40) as f32) / ((1u32 << 24) as f32);
         }
-        let w = (s - 3.0) * 1.4142 * 0.025;
+        let w = (s - 3.0) * std::f32::consts::SQRT_2 * 0.025;
         let bits = (w.to_bits() >> 16) as u16;
         out.extend_from_slice(&bits.to_le_bytes());
     }
@@ -224,6 +224,23 @@ fn write_safetensors(path: &Path, tensors: &[(&str, &str, &[u8])]) {
     for &(_, _, bytes) in tensors {
         f.write_all(bytes).unwrap();
     }
+}
+
+#[test]
+fn truncated_quantizer_output_and_oversized_manifest_fail_closed() {
+    let tmp = TempDir::new("strict-output");
+    let input = tmp.0.join("tiny.gguf");
+    write_gguf_q4k(&input, &[("weight", &[1; 144])]);
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(&input).unwrap();
+    crate::parsers::validate_quantized_gguf(&mut file).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 32).unwrap();
+    assert!(crate::parsers::validate_quantized_gguf(&mut file).is_err());
+
+    let store = PackStore::open(tmp.0.join("store")).unwrap();
+    let manifest = store.root().join("manifests").join("oversize.json");
+    File::create(&manifest).unwrap().set_len(crate::format::MAX_MANIFEST_BYTES as u64 + 1).unwrap();
+    assert!(store.gc().is_err());
+    assert!(manifest.is_file());
 }
 
 fn write_gguf_q4k(path: &Path, tensors: &[(&str, &[u8])]) {
@@ -769,4 +786,762 @@ fn cancelled_archive_during_pipeline_does_not_deadlock_on_gc() {
     // Store lock must be released and store remains healthy
     assert_eq!(store.summary().unwrap().model_count, 0);
     assert!(store.gc().is_ok());
+}
+
+fn run_bounded<T: Send + 'static>(
+    timeout: std::time::Duration,
+    label: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(v)) => v,
+        Ok(Err(payload)) => std::panic::resume_unwind(payload),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("DEADLOCK / TIMEOUT: '{label}' did not complete within {timeout:?}");
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("Worker thread exited unexpectedly without result in '{label}'");
+        }
+    }
+}
+
+/// Build a multi-tensor SafeTensors model with `num_tensors` distinct BF16 tensors (each `elems * 2` bytes)
+/// so the pipeline processes far more chunks than `queue_depth` (24) and `max_window` (6), truly saturating
+/// all worker queues and channels.
+fn write_many_tensor_model(path: &Path, num_tensors: usize, elems_per_tensor: usize, seed_base: u64) {
+    let mut owned: Vec<(String, Vec<u8>)> = Vec::with_capacity(num_tensors);
+    for i in 0..num_tensors {
+        let name = format!("blk.{i}.ffn_up.weight");
+        let data = realistic_bf16(elems_per_tensor, seed_base + i as u64);
+        owned.push((name, data));
+    }
+    let refs: Vec<(&str, &str, &[u8])> = owned
+        .iter()
+        .map(|(n, d)| (n.as_str(), "BF16", d.as_slice()))
+        .collect();
+    write_safetensors(path, &refs);
+}
+
+fn assert_store_lock_free(store_dir: &Path) {
+    let lock_path = store_dir.join(".store.lock");
+    if lock_path.exists() {
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        f.try_lock()
+            .expect(".store.lock is still held after operation returned");
+    }
+}
+
+#[test]
+fn pipeline_cancel_before_and_during_saturated_archive_verify_and_restore() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let tmp = TempDir::new("stage1-cancel-saturated");
+    let store_dir = tmp.0.join("store");
+    let model_path = tmp.0.join("many-tensors.safetensors");
+    // 64 tensors * 512 KiB = 32 MiB (+ header = 65 spans > queue_depth 24 & max_window 6)
+    write_many_tensor_model(&model_path, 64, 262_144, 7000);
+    let original_bytes = fs::read(&model_path).unwrap();
+
+    // 1. Pre-cancel before processing (archive)
+    {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(Duration::from_secs(5), "pre-cancel archive", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let input = collect_input_from_path(&model_path_c, Some("m-cancel"), Some("M")).unwrap();
+            let cancel = Arc::new(AtomicBool::new(true));
+            let t0 = Instant::now();
+            let err = store
+                .archive_model(&input, CompressionMode::Balanced, Some(&cancel), |_| {})
+                .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+            assert!(t0.elapsed() < Duration::from_secs(2));
+            assert_store_lock_free(&store_dir_c);
+            assert_eq!(store.summary().unwrap().model_count, 0);
+        });
+    }
+
+    // 2. Repeated mid-stream cancellation during active compression (with saturated queues)
+    //    followed by immediate retry without restarting.
+    for attempt in 0..4u64 {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(
+            Duration::from_secs(10),
+            &format!("mid-archive cancel attempt {attempt}"),
+            move || {
+                let store = PackStore::open(&store_dir_c).unwrap();
+                let input =
+                    collect_input_from_path(&model_path_c, Some("m-cancel"), Some("M")).unwrap();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let cancel_bg = Arc::clone(&cancel);
+                let trigger_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+                let trigger_bg = Arc::clone(&trigger_at);
+
+                // Cancel asynchronously while workers are actively compressing
+                let delay_ms = 10 + attempt * 25;
+                let canceller = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                    *trigger_bg.lock().unwrap() = Some(Instant::now());
+                    cancel_bg.store(true, Ordering::Release);
+                });
+
+                let res = store.archive_model(
+                    &input,
+                    CompressionMode::Balanced,
+                    Some(&cancel),
+                    |ev| {
+                        if ev.stage == "compressing" && ev.bytes_done > 0 {
+                            let mut t = trigger_at.lock().unwrap();
+                            if t.is_none() {
+                                *t = Some(Instant::now());
+                            }
+                            cancel.store(true, Ordering::Release);
+                        }
+                    },
+                );
+                canceller.join().unwrap();
+                let err = res.expect_err("Expected mid-stream archive cancel to return Err");
+                assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+                if let Some(t) = *trigger_at.lock().unwrap() {
+                    assert!(
+                        t.elapsed() < Duration::from_secs(2),
+                        "Archive cancellation exceeded 2s budget: {:?}",
+                        t.elapsed()
+                    );
+                }
+                assert_store_lock_free(&store_dir_c);
+                assert_eq!(store.summary().unwrap().model_count, 0);
+            },
+        );
+    }
+
+    // 3. Cancel during the mandatory post-compression verification phase of archive_model
+    {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(Duration::from_secs(15), "cancel during archive verify stage", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let input = collect_input_from_path(&model_path_c, Some("m-cancel"), Some("M")).unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_cb = Arc::clone(&cancel);
+            let triggered = Arc::new(std::sync::Mutex::new(None::<Instant>));
+            let triggered_cb = Arc::clone(&triggered);
+            let res = store.archive_model(
+                &input,
+                CompressionMode::Fast,
+                Some(&cancel),
+                move |ev| {
+                    if ev.stage == "verifying" {
+                        let mut t = triggered_cb.lock().unwrap();
+                        if t.is_none() {
+                            *t = Some(Instant::now());
+                        }
+                        cancel_cb.store(true, Ordering::Release);
+                    }
+                },
+            );
+            let err = res.expect_err("Expected cancel during verifying stage to fail");
+            assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+            if let Some(t) = *triggered.lock().unwrap() {
+                assert!(t.elapsed() < Duration::from_secs(2));
+            }
+            assert_store_lock_free(&store_dir_c);
+            // Incomplete/cancelled archive MUST NOT publish a manifest
+            assert_eq!(store.summary().unwrap().model_count, 0);
+        });
+    }
+
+    // 4. Full archive immediately succeeds after repeated cancellations
+    let store = PackStore::open(&store_dir).unwrap();
+    let input = collect_input_from_path(&model_path, Some("m-good"), Some("Good Model")).unwrap();
+    let stats = store
+        .archive_model(&input, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    assert!(stats.verified_sha256);
+    assert_store_lock_free(&store_dir);
+
+    // 5. Cancel during active verification (verify_model)
+    {
+        let store_dir_c = store_dir.clone();
+        run_bounded(Duration::from_secs(10), "cancel during verify_model", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_bg = Arc::clone(&cancel);
+            let t_cancel = Arc::new(std::sync::Mutex::new(None::<Instant>));
+            let t_bg = Arc::clone(&t_cancel);
+            let res = store.verify_model("m-good", Some(&cancel), |done, _| {
+                if done > 0 {
+                    let mut t = t_bg.lock().unwrap();
+                    if t.is_none() {
+                        *t = Some(Instant::now());
+                    }
+                    cancel_bg.store(true, Ordering::Release);
+                }
+            });
+            // On very fast machines verify_model may finish before the 120ms progress tick;
+            // also explicitly test pre-cancel and chunk-level cancel below.
+            if let Err(err) = res {
+                assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+                if let Some(t) = *t_cancel.lock().unwrap() {
+                    assert!(t.elapsed() < Duration::from_secs(2));
+                }
+            }
+            // Deterministic chunk-2 cancel during decode/verify with saturated queues:
+            let cancel2 = Arc::new(AtomicBool::new(false));
+            let cancel2_cb = Arc::clone(&cancel2);
+            let mut seen = 0usize;
+            let mut trigger_t = None;
+            let err2 = store
+                .decode_model_with_chunk_hook("m-good", Some(&cancel2), |_| {
+                    seen += 1;
+                    if seen == 2 {
+                        trigger_t = Some(Instant::now());
+                        cancel2_cb.store(true, Ordering::Release);
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            assert_eq!(err2.kind(), std::io::ErrorKind::Interrupted);
+            assert!(trigger_t.unwrap().elapsed() < Duration::from_secs(2));
+        });
+    }
+
+    // 6. Pre-cancel and mid-stream cancel during active restoration (restore_model)
+    {
+        let store_dir_c = store_dir.clone();
+        let restore_dir = tmp.0.join("restore-cancelled");
+        run_bounded(Duration::from_secs(10), "cancel during restore_model", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            // Pre-cancel must not create destination files
+            let pre_cancel = Arc::new(AtomicBool::new(true));
+            let err = store
+                .restore_model("m-good", &restore_dir, false, Some(&pre_cancel), |_| {})
+                .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+            assert!(!restore_dir.exists());
+
+            // Mid-restore cancel via concurrent thread
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_bg = Arc::clone(&cancel);
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(5));
+                cancel_bg.store(true, Ordering::Release);
+            });
+            let _ = store.restore_model("m-good", &restore_dir, false, Some(&cancel), |_| {});
+            canceller.join().unwrap();
+            // No leftover `.llma-restore-*.tmp` files may remain!
+            if restore_dir.exists() {
+                for entry in fs::read_dir(&restore_dir).unwrap().flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    assert!(
+                        !name.contains(".llma-restore-"),
+                        "Stale restore temp file leaked: {name}"
+                    );
+                }
+            }
+        });
+    }
+
+    // 7. Original untouched + full bit-perfect restore succeeds after all cancellations
+    assert_eq!(fs::read(&model_path).unwrap(), original_bytes);
+    let restore_ok = tmp.0.join("restore-ok");
+    store
+        .restore_model("m-good", &restore_ok, false, None, |_| {})
+        .unwrap();
+    assert_eq!(
+        fs::read(restore_ok.join("many-tensors.safetensors")).unwrap(),
+        original_bytes
+    );
+}
+
+#[test]
+fn pipeline_simulated_disk_full_read_write_worker_and_panic_failures_do_not_deadlock() {
+    use crate::store::test_faults::{self, StoreFaults};
+    use std::io;
+    use std::time::Duration;
+
+    let tmp = TempDir::new("stage1-faults");
+    let store_dir = tmp.0.join("store");
+    let model_path = tmp.0.join("fault-model.safetensors");
+    // 64 tensors * 256 KiB = 16 MiB (+ header = 65 spans > queue_depth 24 & max_window 6)
+    write_many_tensor_model(&model_path, 64, 131_072, 9000);
+    let original_bytes = fs::read(&model_path).unwrap();
+
+    // A. Simulated disk-full during PackWriter::append_blob AFTER sealing >=1 packfile on a FRESH store
+    //    (verifies no deadlock, no leaked staging/sealed packfiles, and fresh store is NOT bricked!)
+    {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(Duration::from_secs(10), "disk full during append_blob", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let _fault = test_faults::install(
+                &store_dir_c,
+                StoreFaults {
+                    pack_target_bytes: Some(512 * 1024), // force sealing multiple packs before failing
+                    fail_append_after: Some(12),
+                    ..Default::default()
+                },
+            );
+            let input = collect_input_from_path(&model_path_c, Some("m-enospc"), Some("M")).unwrap();
+            let err = store
+                .archive_model(&input, CompressionMode::Fast, None, |_| {})
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+            drop(_fault);
+
+            assert_store_lock_free(&store_dir_c);
+            // Fresh store must have zero leftover packs/staging files and MUST remain openable & usable!
+            let packs: Vec<_> = fs::read_dir(store_dir_c.join("packs"))
+                .unwrap()
+                .flatten()
+                .collect();
+            assert!(packs.is_empty(), "Leaked packs after aborted archive: {packs:?}");
+            let staging: Vec<_> = fs::read_dir(store_dir_c.join(".staging"))
+                .unwrap()
+                .flatten()
+                .collect();
+            assert!(staging.is_empty(), "Leaked staging after aborted archive: {staging:?}");
+            assert_eq!(store.summary().unwrap().model_count, 0);
+        });
+    }
+
+    // B. Simulated disk-full during PackWriter::seal_current_pack
+    {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(Duration::from_secs(10), "disk full during seal_current_pack", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let _fault = test_faults::install(
+                &store_dir_c,
+                StoreFaults {
+                    pack_target_bytes: Some(512 * 1024),
+                    fail_seal: true,
+                    ..Default::default()
+                },
+            );
+            let input = collect_input_from_path(&model_path_c, Some("m-seal"), Some("M")).unwrap();
+            let err = store
+                .archive_model(&input, CompressionMode::Fast, None, |_| {})
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+            drop(_fault);
+
+            assert_store_lock_free(&store_dir_c);
+            let staging: Vec<_> = fs::read_dir(store_dir_c.join(".staging"))
+                .unwrap()
+                .flatten()
+                .collect();
+            assert!(staging.is_empty(), "Leaked staging file after failed seal: {staging:?}");
+            assert_eq!(store.summary().unwrap().model_count, 0);
+        });
+    }
+
+    // C. Simulated source file read failure mid-stream while worker queues are saturated
+    {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(Duration::from_secs(10), "reader failure while queues saturated", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let _fault = test_faults::install(
+                &store_dir_c,
+                StoreFaults {
+                    fail_reader_after: Some(28),
+                    ..Default::default()
+                },
+            );
+            let input = collect_input_from_path(&model_path_c, Some("m-read"), Some("M")).unwrap();
+            let err = store
+                .archive_model(&input, CompressionMode::Fast, None, |_| {})
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+            drop(_fault);
+
+            assert_store_lock_free(&store_dir_c);
+            assert_eq!(store.summary().unwrap().model_count, 0);
+        });
+    }
+
+    // D. Simulated worker thread compression failure while queues are saturated
+    {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(Duration::from_secs(10), "worker failure while queues saturated", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let _fault = test_faults::install(
+                &store_dir_c,
+                StoreFaults {
+                    fail_worker_after: Some(15),
+                    ..Default::default()
+                },
+            );
+            let input = collect_input_from_path(&model_path_c, Some("m-worker"), Some("M")).unwrap();
+            let err = store
+                .archive_model(&input, CompressionMode::Fast, None, |_| {})
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            drop(_fault);
+
+            assert_store_lock_free(&store_dir_c);
+            assert_eq!(store.summary().unwrap().model_count, 0);
+        });
+    }
+
+    // E. Archive cleanly now, then test decode/restore failures & callback panic without deadlocking!
+    let store = PackStore::open(&store_dir).unwrap();
+    let input = collect_input_from_path(&model_path, Some("m-valid"), Some("Valid")).unwrap();
+    let stats = store
+        .archive_model(&input, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    assert!(stats.verified_sha256);
+
+    // F. Simulated disk-full write error in stream_decode_file (`on_chunk` returns StorageFull)
+    {
+        let store_dir_c = store_dir.clone();
+        run_bounded(Duration::from_secs(10), "disk full during stream_decode_file", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let mut chunks = 0usize;
+            let err = store
+                .decode_model_with_chunk_hook("m-valid", None, |_| {
+                    chunks += 1;
+                    if chunks == 4 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::StorageFull,
+                            "Simulated disk full during restore",
+                        ));
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        });
+    }
+
+    // G. Callback panic inside `on_chunk` in stream_decode_file MUST NOT deadlock dispatcher thread!
+    {
+        let store_dir_c = store_dir.clone();
+        run_bounded(Duration::from_secs(10), "panic inside decode on_chunk", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let mut chunks = 0usize;
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = store.decode_model_with_chunk_hook("m-valid", None, |_| {
+                    chunks += 1;
+                    if chunks == 3 {
+                        panic!("simulated callback panic");
+                    }
+                    Ok(())
+                });
+            }));
+            assert!(panicked.is_err());
+        });
+    }
+
+    // G2. Callback panic inside `on_progress` in archive_model MUST NOT deadlock AND MUST release .store.lock!
+    {
+        let store_dir_c = store_dir.clone();
+        let model_path_c = model_path.clone();
+        run_bounded(Duration::from_secs(10), "panic inside archive on_progress", move || {
+            let store = PackStore::open(&store_dir_c).unwrap();
+            let input = collect_input_from_path(&model_path_c, Some("m-panic"), Some("Panic")).unwrap();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = store.archive_model(&input, CompressionMode::Fast, None, |ev| {
+                    if ev.stage == "scanning" {
+                        panic!("simulated progress callback panic");
+                    }
+                });
+            }));
+            assert!(panicked.is_err());
+            assert_store_lock_free(&store_dir_c);
+            assert_eq!(store.summary().unwrap().model_count, 1);
+        });
+    }
+
+    // G3. Simulated packfile read failure during restore_model (corrupt packfile) MUST NOT deadlock
+    //     and MUST clean up `.llma-restore-*.tmp` files!
+    {
+        let tmp_bad = TempDir::new("stage1-corrupt-restore");
+        let bad_store_dir = tmp_bad.0.join("store");
+        let bad_store = PackStore::open(&bad_store_dir).unwrap();
+        let bad_input =
+            collect_input_from_path(&model_path, Some("m-corrupt"), Some("Corrupt")).unwrap();
+        bad_store
+            .archive_model(&bad_input, CompressionMode::Fast, None, |_| {})
+            .unwrap();
+        // Truncate the packfile to simulate mid-read corruption/I/O error
+        let pack_file = fs::read_dir(bad_store_dir.join("packs"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.path().extension().and_then(|x| x.to_str()) == Some("llmp"))
+            .unwrap()
+            .path();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_file)
+            .unwrap()
+            .set_len(128)
+            .unwrap();
+
+        let restore_corrupt = tmp_bad.0.join("restore-corrupt");
+        let bad_store_dir_c = bad_store_dir.clone();
+        let restore_corrupt_c = restore_corrupt.clone();
+        run_bounded(Duration::from_secs(10), "corrupt packfile restore", move || {
+            let s = PackStore::open(&bad_store_dir_c).unwrap();
+            let err = s
+                .restore_model("m-corrupt", &restore_corrupt_c, false, None, |_| {})
+                .unwrap_err();
+            assert!(
+                matches!(
+                    err.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                ),
+                "Unexpected error kind on corrupt packfile: {err:?}"
+            );
+            if restore_corrupt_c.exists() {
+                for entry in fs::read_dir(&restore_corrupt_c).unwrap().flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    assert!(
+                        !name.contains(".llma-restore-"),
+                        "Stale restore temp file leaked: {name}"
+                    );
+                }
+            }
+        });
+    }
+
+    // H. Existing valid archive still restores 100% bit-exact after all fault scenarios
+    let restore_dir = tmp.0.join("restore-final");
+    store
+        .restore_model("m-valid", &restore_dir, false, None, |_| {})
+        .unwrap();
+    assert_eq!(
+        fs::read(restore_dir.join("fault-model.safetensors")).unwrap(),
+        original_bytes
+    );
+    assert_eq!(fs::read(&model_path).unwrap(), original_bytes);
+}
+
+#[test]
+fn concurrent_shared_readers_with_destructive_delete_and_compaction_never_fail() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let tmp = TempDir::new("stage2-shared-locks");
+    let store_dir = tmp.0.join("store");
+    let store = PackStore::open(&store_dir).unwrap();
+
+    // Model A (large unique tensors) and Model B (shared tensor + unique tensor) live in the same packfile.
+    // Deleting Model A forces packfile compaction & deletion of the old `.llmp` packfile!
+    let shared = realistic_bf16(65_536, 8100);
+    let u1 = realistic_bf16(131_072, 8101);
+    let u2 = realistic_bf16(131_072, 8102);
+    let u3 = realistic_bf16(131_072, 8103);
+    let b_only = realistic_bf16(65_536, 8104);
+
+    let p_a = tmp.0.join("a.safetensors");
+    let p_b = tmp.0.join("b.safetensors");
+    write_safetensors(
+        &p_a,
+        &[
+            ("shared.weight", "BF16", &shared),
+            ("u1.weight", "BF16", &u1),
+            ("u2.weight", "BF16", &u2),
+            ("u3.weight", "BF16", &u3),
+        ],
+    );
+    write_safetensors(
+        &p_b,
+        &[("shared.weight", "BF16", &shared), ("b.weight", "BF16", &b_only)],
+    );
+    let b_orig = fs::read(&p_b).unwrap();
+
+    let in_a = collect_input_from_path(&p_a, Some("model-a"), Some("Model A")).unwrap();
+    let in_b = collect_input_from_path(&p_b, Some("model-b"), Some("Model B")).unwrap();
+    store
+        .archive_model(&in_a, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    store
+        .archive_model(&in_b, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+
+    // Run 3 concurrent readers (restore + verify + export) simultaneously with destructive delete_model("model-a")!
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for i in 0..3usize {
+        let dir = store_dir.clone();
+        let out_root = tmp.0.join(format!("reader-{i}"));
+        let b_exp = b_orig.clone();
+        let bar = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let s = PackStore::open(&dir).unwrap();
+            bar.wait();
+            for iter in 0..3 {
+                match i {
+                    0 => {
+                        let out = out_root.join(format!("run-{iter}"));
+                        s.restore_model("model-b", &out, false, None, |_| {})
+                            .unwrap();
+                        assert_eq!(fs::read(out.join("b.safetensors")).unwrap(), b_exp);
+                    }
+                    1 => {
+                        s.verify_model("model-b", None, |_, _| {}).unwrap();
+                    }
+                    _ => {
+                        let cold = out_root.join(format!("b-{iter}.llma"));
+                        let len = s.export_cold_archive("model-b", &cold).unwrap();
+                        assert!(len > 1024);
+                    }
+                }
+            }
+        }));
+    }
+    let dir_del = store_dir.clone();
+    let bar_del = Arc::clone(&barrier);
+    let del_handle = thread::spawn(move || {
+        let s = PackStore::open(&dir_del).unwrap();
+        bar_del.wait();
+        let reclaimed = s.delete_model("model-a").unwrap();
+        assert!(reclaimed > 0);
+    });
+
+    for h in handles {
+        h.join().unwrap();
+    }
+    del_handle.join().unwrap();
+    assert_eq!(store.summary().unwrap().model_count, 1);
+    store.verify_model("model-b", None, |_, _| {}).unwrap();
+}
+
+#[test]
+fn rearchiving_conflict_resolution_reuses_identical_and_versions_changed_safely() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new("stage2-conflicts");
+    let store = PackStore::open(tmp.0.join("store")).unwrap();
+
+    let t1 = realistic_bf16(65_536, 8200);
+    let t2 = realistic_bf16(65_536, 8201);
+    let t2_mod = realistic_bf16(65_536, 8202);
+
+    let dir_1 = tmp.0.join("loc1");
+    let dir_2 = tmp.0.join("loc2");
+    fs::create_dir_all(&dir_1).unwrap();
+    fs::create_dir_all(&dir_2).unwrap();
+
+    let p1 = dir_1.join("model.safetensors");
+    let p2 = dir_2.join("model.safetensors");
+    write_safetensors(&p1, &[("a.weight", "BF16", &t1), ("b.weight", "BF16", &t2)]);
+    write_safetensors(&p2, &[("a.weight", "BF16", &t1), ("b.weight", "BF16", &t2_mod)]);
+    let p1_orig = fs::read(&p1).unwrap();
+    let p2_orig = fs::read(&p2).unwrap();
+
+    // 1. Archive initial model
+    let in1 = collect_input_from_path(&p1, Some("same-id"), Some("MyModel")).unwrap();
+    let s1 = store
+        .archive_model(&in1, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    assert_eq!(s1.model_id, "same-id");
+    assert!(s1.new_physical_bytes > 0);
+
+    // 2. Re-archive IDENTICAL content -> idempotent reuse, 0 new bytes, 1 manifest total!
+    let s1_dup = store
+        .archive_model(&in1, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    assert_eq!(s1_dup.model_id, "same-id");
+    assert_eq!(s1_dup.new_physical_bytes, 0);
+    assert_eq!(s1_dup.deduped_bytes, s1.original_bytes);
+    assert_eq!(store.summary().unwrap().model_count, 1);
+
+    // 3. Archive DIFFERENT content with same filename & model_id from another folder ->
+    //    MUST NOT overwrite `same-id`, allocates `same-id-v2`, deduplicates shared tensor `a.weight`!
+    let in2 = collect_input_from_path(&p2, Some("same-id"), Some("MyModel")).unwrap();
+    let s2 = store
+        .archive_model(&in2, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    assert_eq!(s2.model_id, "same-id-v2");
+    assert!(s2.deduped_bytes >= t1.len() as u64);
+    assert_eq!(store.summary().unwrap().model_count, 2);
+
+    // 4. Interrupted v3 attempt MUST leave both `same-id` and `same-id-v2` 100% intact!
+    let p3 = tmp.0.join("model-v3.safetensors");
+    write_safetensors(&p3, &[("a.weight", "BF16", &t2_mod)]);
+    let in3 = collect_input_from_path(&p3, Some("same-id"), Some("MyModel")).unwrap();
+    let cancel = Arc::new(AtomicBool::new(true));
+    assert!(store
+        .archive_model(&in3, CompressionMode::Fast, Some(&cancel), |_| {})
+        .is_err());
+    assert_eq!(store.summary().unwrap().model_count, 2);
+
+    // Verify both archives restore 100% bit-exact
+    let out1 = tmp.0.join("out1");
+    let out2 = tmp.0.join("out2");
+    store.restore_model("same-id", &out1, false, None, |_| {}).unwrap();
+    store
+        .restore_model("same-id-v2", &out2, false, None, |_| {})
+        .unwrap();
+    assert_eq!(fs::read(out1.join("model.safetensors")).unwrap(), p1_orig);
+    assert_eq!(fs::read(out2.join("model.safetensors")).unwrap(), p2_orig);
+}
+
+#[test]
+fn pack_index_capacity_warning_and_refusal_preserve_store_readability() {
+    use crate::store::test_faults::{self, StoreFaults};
+
+    let tmp = TempDir::new("stage2-index-cap");
+    let store_dir = tmp.0.join("store");
+    let store = PackStore::open(&store_dir).unwrap();
+
+    let t1 = realistic_bf16(32_768, 8300);
+    let t2 = realistic_bf16(32_768, 8301);
+    let p1 = tmp.0.join("m1.safetensors");
+    let p2 = tmp.0.join("m2.safetensors");
+    write_safetensors(&p1, &[("a.weight", "BF16", &t1)]);
+    write_safetensors(&p2, &[("b.weight", "BF16", &t2)]);
+
+    let in1 = collect_input_from_path(&p1, Some("cap-1"), Some("Cap 1")).unwrap();
+    store
+        .archive_model(&in1, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+
+    let idx_bytes = fs::metadata(store_dir.join("pack_index.json")).unwrap().len();
+    assert!(idx_bytes > 50);
+
+    // Set cap right above current index size (~85% full -> warning active, new model refused cleanly!)
+    let tight_cap = ((idx_bytes as f64) / 0.85).ceil() as u64;
+    let _fault = test_faults::install(
+        &store_dir,
+        StoreFaults {
+            max_index_bytes: Some(tight_cap),
+            ..Default::default()
+        },
+    );
+
+    let summary = store.summary().unwrap();
+    assert!(summary.index_usage_pct >= 80.0);
+    assert!(
+        summary.index_warning.is_some(),
+        "Expected early index capacity warning at >=80%"
+    );
+
+    // Archiving a second model that would push past the refusal threshold MUST fail cleanly
+    let in2 = collect_input_from_path(&p2, Some("cap-2"), Some("Cap 2")).unwrap();
+    let err = store
+        .archive_model(&in2, CompressionMode::Fast, None, |_| {})
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::StorageFull);
+
+    // Existing store MUST remain 100% readable and restorable!
+    assert_eq!(store.summary().unwrap().model_count, 1);
+    store.verify_model("cap-1", None, |_, _| {}).unwrap();
 }

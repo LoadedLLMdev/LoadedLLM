@@ -73,3 +73,22 @@
 .quant-job progress::-webkit-progress-bar {background:#343435}
 .quant-job progress::-webkit-progress-value {border-radius:6px;background:#ff555a;transition:width .32s linear}
 .quant-job progress::-moz-progress-bar {background:#ff555a;border-radius:6px}
+
+.quant-warning {display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:10px;background:#261c14;border:1px solid #593b1f;color:#f3c691;font-size:12.5px;line-height:1.45}
+.quant-warning svg {flex:none;margin-top:2px}
+.quant-warning strong {display:block;font-size:13px;margin-bottom:2px}
+.quant-warning p {margin:0;color:#e4b986}
+.quant-toggle-variants {align-self:flex-start;background:none;border:0;padding:2px 0;color:#a8a8b4;font-size:12.5px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.quant-toggle-variants:hover {color:#f0f0f5}
+.quant-variants-list {display:flex;flex-direction:column;gap:6px;max-height:210px;overflow:auto;padding-right:4px}
+.quant-variant-row {display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;border:1px solid #28282e;background:#141418;cursor:pointer;font-size:13px}
+.quant-variant-row.active {border-color:#e5484d;background:#1d1517}
+.quant-variant-row.disabled {opacity:.48;cursor:not-allowed}
+.quant-variant-row input {accent-color:#e5484d;flex:none}
+.quant-variant-row > div {flex:1;min-width:0;display:flex;flex-direction:column}
+.quant-variant-row strong {font-size:13px;color:#eeeef2}
+.quant-variant-row small {font-size:11.5px;color:#9797a2}
+.quant-variant-row > span {font-size:12px;color:#c0c0ca;white-space:nowrap}
+.quant-est {margin-left:auto;font-size:12px;color:#9c9ca6;white-space:nowrap}
+.quant-confirm-check {display:flex;align-items:center;gap:8px;font-size:12.5px;color:#e7c293;cursor:pointer;user-select:none}
+.quant-confirm-check input {accent-color:#e5484d}

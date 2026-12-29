@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { AppUpdates, type useAppUpdates } from './app-updates';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, FileJson, Folder, FolderPlus, KeyRound, RefreshCw, Search, WifiOff } from 'lucide-react';
 import { bytes, localPath, type Catalog } from './types';
 import './settings.css';
@@ -16,6 +16,7 @@ type SettingsProps = {
 };
 
 export function SettingsPage({updates, catalog, chooseFolders, openFolder, refresh, report, onGuide}: SettingsProps) {
+  const [notices, setNotices] = useState<string>();
   const [pending, setPending] = useState('');
   const [removing, setRemoving] = useState<string>();
   const [hfToken, setHfToken] = useState('');
@@ -31,8 +32,10 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
     return totals;
   }, [catalog.files]);
 
+  const runLock = useRef(false);
   async function run(name: string, args: Record<string, unknown> = {}) {
-    if (pending) return;
+    if (runLock.current || pending) return;
+    runLock.current = true;
     if (name === 'set_hf_token') setHfToken('');
     setPending(name);
     try {
@@ -49,7 +52,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
         report(result ? 'Hugging Face token saved.' : 'Hugging Face token cleared.');
       }
     } catch (error) { report(String(error), true); }
-    finally { setPending(''); }
+    finally { runLock.current = false; setPending(''); }
   }
   const scanning = catalog.scanning || pending === 'scan';
   return <div className="prefs">
@@ -64,14 +67,14 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
       </header>
       <div className="pref-group">
         {!catalog.roots.length && <div className="pref-row"><Folder/><div><strong>No library folders</strong><p>Add a folder to find models on this computer.</p></div></div>}
-        {catalog.roots.map(({path, issue}) => {
+        {catalog.roots.map(({path, issue, skipped}) => {
           const {count, size} = usage.get(path) ?? {count:0, size:0};
           return <div className="pref-folder" key={path}>
             <div className="pref-row">
               <Folder/>
               <button className="pref-path" onClick={() => openFolder(path)} aria-label={'View models in ' + localPath(path)}>
                 <strong>{localPath(path)}<ChevronRight size={15}/></strong>
-                {issue ? <small>{issue}</small> : <span>{count} indexed {count === 1 ? 'file' : 'files'}</span>}
+                {issue ? <small>{issue}</small> : <span>{count} indexed {count === 1 ? 'file' : 'files'}{skipped ? ' · ' + skipped + ' skipped (linked or inaccessible)' : ''}</span>}
               </button>
               <b>{bytes(size)}</b>
               <button className="pref-remove" disabled={!!pending} aria-expanded={removing === path} aria-label={'Remove ' + localPath(path)}
@@ -129,7 +132,7 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
       <div className="pref-group">
         <div className="pref-row pref-backup">
           <FileJson/>
-          <div><strong>Library metadata</strong><p>Save notes, tags and model info as JSON. Use Archives to back up the model files themselves.</p></div>
+          <div><strong>Library metadata</strong><p>Save cached model information as JSON. Use Archives to back up the model files themselves.</p></div>
           <div className="pref-actions">
             <button disabled={!!pending} onClick={() => run('import_archive')}><ArrowDownToLine size={16}/>Import</button>
             <button disabled={!!pending} onClick={() => run('export_archive')}><ArrowUpFromLine size={16}/>Export</button>
@@ -137,6 +140,15 @@ export function SettingsPage({updates, catalog, chooseFolders, openFolder, refre
         </div>
       </div>
     </section>
+    <details className="pref-notices" onToggle={event => {
+      if (event.currentTarget.open && !notices) {
+        void invoke<string>('license_notices').then(setNotices)
+          .catch(() => report('Could not load the notices. See LICENSE and THIRD_PARTY_LICENSES.md in the source package.', true));
+      }
+    }}>
+      <summary>Licenses and notices</summary>
+      <pre tabIndex={0}>{notices}</pre>
+    </details>
   </div>;
 }
 

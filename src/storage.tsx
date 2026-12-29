@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowDownWideNarrow, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, HardDrive, Layers3 } from 'lucide-react';
 import { ModelLogo } from './model-logo';
-import { bytes, drive, localPath, type ArchiveOverview, type Catalog, type LocalFile, type Model } from './types';
+import { bytes, drive, formatVolumeLabel, localPath, revealLabel, type ArchiveOverview, type Catalog, type LocalFile, type Model } from './types';
 import './storage.css';
 
 type View = 'Models' | 'Folders' | 'Families';
@@ -36,9 +36,10 @@ function breakdown(models: Model[], volume: string, view: View) {
 function FileList({files, onReveal}: {files:LocalFile[]; onReveal:(path:string)=>void}) {
   const [limit,setLimit] = useState(30);
   const sorted = useMemo(() => [...files].sort((a,b) => b.size - a.size),[files]);
+  const reveal = revealLabel();
   return <div className="space-files">
     {sorted.slice(0,limit).map(file => <button key={file.path} onClick={() => onReveal(file.path)}
-      aria-label={'Show in Explorer ' + localPath(file.path)} title="Show in Explorer">
+      aria-label={`${reveal} ${localPath(file.path)}`} title={reveal}>
       <FolderOpen size={17}/><span>{localPath(file.path)}</span><strong>{bytes(file.size)}</strong>
     </button>)}
     {files.length > limit && <button onClick={()=>setLimit(limit+30)}>Show more files</button>}
@@ -83,7 +84,7 @@ export function Storage({catalog,models,archive,volumes,volume,onDrive,onAdd,onA
     {!volume ? <div className="space-empty"><HardDrive size={30}/>Add a library folder to see disk usage.
       <button onClick={onAdd}><FolderPlus size={16}/>Add folder</button></div> : <>
       <section className="space-summary">
-        <header><h2><HardDrive size={21}/>{volume} Drive</h2>
+        <header><h2><HardDrive size={21}/>{formatVolumeLabel(volume)}</h2>
           <span>{disk && used !== null ? bytes(used)+' used of '+bytes(disk.total) : 'Drive capacity unavailable'}</span>
         </header>
         {disk && other !== null && <div className="space-meter" aria-hidden="true">{segments.map(s=>

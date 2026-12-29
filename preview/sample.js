@@ -98,6 +98,7 @@ function fixture() {
     let quantJob = null;
     const presets = ['Q4_K_M','Q5_K_M','Q6_K','Q8_0','IQ4_XS','Q3_K_M','Q2_K'].map(name => ({name,baseType:name,fromUnslothHeader:false,tensorTypes:[]}));
     window.__TAURI_INTERNALS__ = { invoke: async (name, args = {}) => {
+      if (name === 'license_notices') return 'See LICENSE and THIRD_PARTY_LICENSES.md in the source package.';
       if (name === 'quant_tool_info') {
         if (quantJob?.state==='running') {
           quantJob.percent=Math.min(100,(Date.now()-quantJob.start)/45);

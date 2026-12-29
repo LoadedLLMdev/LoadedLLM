@@ -59,9 +59,9 @@ fn is_auth_host(url: &Url) -> bool {
 pub fn client() -> Result<Client, String> {
     Client::builder()
         .https_only(true)
-        .no_proxy()
         .referer(false)
         .connect_timeout(Duration::from_secs(7))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
         .timeout(Duration::from_secs(25))
         .user_agent(concat!("LoadedLLM/", env!("CARGO_PKG_VERSION")))
         .redirect(redirect::Policy::custom(|attempt| {
@@ -308,6 +308,7 @@ fn files(value: &Value) -> Vec<RemoteFile> {
                     .as_u64()
                     .or_else(|| item["lfs"]["size"].as_u64()),
                 hash: json_string(&item["lfs"]["sha256"])
+                    .or_else(|| json_string(&item["lfs"]["oid"]))
                     .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
                 git_blob: if item.get("lfs").is_none_or(Value::is_null) {
                     json_string(&item["blobId"]).filter(|hash| {
@@ -602,11 +603,6 @@ fn card(client: &Client, repo: &str, value: &Value, permitted: &impl Fn() -> boo
     };
     correct_repository_facts(&mut card);
     card
-}
-
-#[allow(dead_code)]
-pub fn lookup(repo: &str) -> Result<Card, String> {
-    lookup_if(repo, &|| true)
 }
 
 pub fn lookup_if(repo: &str, permitted: &impl Fn() -> bool) -> Result<Card, String> {

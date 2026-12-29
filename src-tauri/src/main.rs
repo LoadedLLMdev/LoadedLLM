@@ -20,7 +20,7 @@ mod updates;
 mod verification;
 
 use library::{Library, View};
-use model::{display_path, valid_repo, Card, Download, Profile, Record};
+use model::{display_path, valid_repo, Card, Download, Profile};
 use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::{
@@ -34,7 +34,7 @@ use std::{
     process::Command,
     sync::Arc,
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 type AppLibrary<'a> = State<'a, Arc<Library>>;
@@ -45,6 +45,15 @@ async fn background<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(work)
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn license_notices() -> &'static str {
+    concat!(
+        include_str!("../../LICENSE"),
+        "\n\n",
+        include_str!("../../THIRD_PARTY_LICENSES.md")
+    )
 }
 
 #[tauri::command]
@@ -179,91 +188,6 @@ fn check_profile(profile: &mut Profile) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(dead_code)]
-#[tauri::command]
-async fn save_profile(
-    state: AppLibrary<'_>,
-    group: String,
-    mut profile: Profile,
-) -> Result<(), String> {
-    let library = Arc::clone(state.inner());
-    background(move || {
-        check_profile(&mut profile)?;
-        library.edit(|cat| {
-            if !cat.files.values().any(|file| file.group == group) {
-                return Err("The model is no longer indexed.".into());
-            }
-            profile
-                .collections
-                .retain(|name| cat.collections.contains(name));
-            cat.profiles.insert(group, profile);
-            Ok(())
-        })
-    })
-    .await
-}
-
-#[allow(dead_code)]
-#[tauri::command]
-async fn favorite(state: AppLibrary<'_>, group: String, value: bool) -> Result<(), String> {
-    let library = Arc::clone(state.inner());
-    background(move || {
-        library.edit(|cat| {
-            if !cat.files.values().any(|file| file.group == group) {
-                return Err("The model is no longer indexed.".into());
-            }
-            cat.profiles.entry(group).or_default().favorite = value;
-            Ok(())
-        })
-    })
-    .await
-}
-
-#[allow(dead_code)]
-#[tauri::command]
-async fn collection(state: AppLibrary<'_>, name: String, remove: bool) -> Result<(), String> {
-    let library = Arc::clone(state.inner());
-    background(move || {
-        let name = name.trim().to_owned();
-        if name.is_empty() || name.chars().count() > 60 {
-            return Err("Enter a collection name of 1 to 60 characters.".into());
-        }
-        library.edit(|cat| {
-            if remove {
-                cat.collections.retain(|entry| entry != &name);
-                for profile in cat.profiles.values_mut() {
-                    profile.collections.retain(|entry| entry != &name);
-                }
-            } else if !cat.collections.contains(&name) {
-                cat.collections.push(name);
-                cat.collections.sort_by_key(|name| name.to_lowercase());
-            }
-            Ok(())
-        })
-    })
-    .await
-}
-
-#[allow(dead_code)]
-#[tauri::command]
-fn file_info(state: AppLibrary<'_>, path: String) -> Result<Record, String> {
-    state.file(&path)
-}
-
-#[allow(dead_code)]
-#[tauri::command]
-fn cached_repo(state: AppLibrary<'_>, repo: String) -> Result<Option<Card>, String> {
-    let repo = valid_repo(&repo)?;
-    Ok(state
-        .inner
-        .lock()
-        .unwrap()
-        .catalog
-        .cards
-        .get(&repo)
-        .cloned())
-}
-
 #[tauri::command]
 async fn load_repo(state: AppLibrary<'_>, repo: String) -> Result<Card, String> {
     let library = Arc::clone(state.inner());
@@ -369,38 +293,6 @@ async fn reveal_file(state: AppLibrary<'_>, path: String) -> Result<(), String> 
                 .unwrap_or_else(|| std::path::Path::new("/"));
             Command::new("xdg-open")
                 .arg(parent)
-                .spawn()
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    })
-    .await
-}
-
-#[allow(dead_code)]
-#[tauri::command]
-async fn open_repo(repo: String) -> Result<(), String> {
-    background(move || {
-        let repo = valid_repo(&repo)?;
-        let url = format!("https://huggingface.co/{repo}");
-        #[cfg(windows)]
-        {
-            explorer()?
-                .arg(&url)
-                .spawn()
-                .map_err(|e| e.to_string())?;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            Command::new("open")
-                .arg(&url)
-                .spawn()
-                .map_err(|e| e.to_string())?;
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            Command::new("xdg-open")
-                .arg(&url)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
@@ -624,9 +516,13 @@ async fn import_archive(
 }
 
 #[tauri::command]
-async fn archive_store_info(state: AppLibrary<'_>) -> Result<archive::ArchiveOverview, String> {
+async fn archive_store_info(
+    state: AppLibrary<'_>,
+    revision: Option<u64>,
+    force: Option<bool>,
+) -> Result<Option<archive::ArchiveOverview>, String> {
     let library = Arc::clone(state.inner());
-    background(move || archive::overview(&library)).await
+    background(move || archive::overview_cached(&library, revision, force.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -648,6 +544,11 @@ async fn choose_archive_store(
         let dir = secure_fs::Directory::open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let clean = display_path(&model::path_key(dir.path()));
+        archive::ensure_no_archive_job(&library)?;
+        if library.inner.lock().unwrap().catalog.roots.iter().any(|root|
+            std::path::Path::new(&display_path(&root.path)).starts_with(&clean)) {
+            return Err("Choose a dedicated archive subfolder outside or below your library roots.".into());
+        }
         // Verify pack store can be created/opened at this location
         llma::store::PackStore::open(&clean)
             .map_err(|e| format!("Could not initialize archive store here: {e}"))?;
@@ -655,6 +556,7 @@ async fn choose_archive_store(
             cat.archive_store = Some(clean.clone());
             Ok(())
         })?;
+        archive::invalidate_cache(&library);
         Ok(Some(clean))
     })
     .await
@@ -691,41 +593,75 @@ fn archive_clear_job(state: AppLibrary<'_>) {
 }
 
 #[tauri::command]
+async fn archive_restore_plan(
+    state: AppLibrary<'_>,
+    model_id: String,
+    custom_dir: Option<String>,
+) -> Result<archive::RestorePlan, String> {
+    let library = Arc::clone(state.inner());
+    background(move || {
+        let custom = custom_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        archive::plan_restore(&library, &model_id, custom.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn archive_pick_restore_folder(window: WebviewWindow) -> Result<Option<String>, String> {
+    background(move || {
+        let picked = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Choose destination folder for restored model")
+            .blocking_pick_folder();
+        let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+            return Ok(None);
+        };
+        secure_fs::Directory::open(&path).map_err(|e| e.to_string())?;
+        Ok(Some(display_path(&path.to_string_lossy())))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn archive_restore(
     state: AppLibrary<'_>,
     window: WebviewWindow,
     model_id: String,
+    dest_dir: Option<String>,
 ) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
     background(move || {
-        let store = llma::store::PackStore::open(library.archive_store_dir())
-            .map_err(|e| e.to_string())?;
-        let manifest = store.load_manifest(&model_id).map_err(|e| e.to_string())?;
-        let original = PathBuf::from(display_path(&manifest.source_root));
-        let roots = library.inner.lock().unwrap().catalog.roots.clone();
-        // Imported archives can refer to an unrelated machine or drive.
-        let known = roots.iter().any(|root| {
-            let base = PathBuf::from(display_path(&root.path));
-            original.strip_prefix(&base).is_ok_and(|rel| {
-                rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
-            }) && secure_fs::Directory::open(&base)
-                .and_then(|d| d.id()).is_ok_and(|id| Some(id) == root.identity)
-        });
-        let dest = if known {
-            secure_fs::Directory::create_tree(&original).map_err(|e| e.to_string())?;
-            original
-        } else {
-            let picked = window
-                .dialog()
-                .file()
-                .set_parent(&window)
-                .set_title("Choose destination folder for restored model")
-                .blocking_pick_folder();
-            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
-                return Ok(false);
-            };
-            secure_fs::Directory::open(&path).map_err(|e| e.to_string())?;
+        let dest = if let Some(explicit) = dest_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let path = PathBuf::from(explicit);
+            secure_fs::Directory::create_tree(&path).map_err(|e| e.to_string())?;
             path
+        } else {
+            let plan = archive::plan_restore(&library, &model_id, None)?;
+            if plan.original_in_library && plan.original_conflicts.is_empty() && !plan.original_dir.is_empty() {
+                let original = PathBuf::from(&plan.original_dir);
+                secure_fs::Directory::create_tree(&original).map_err(|e| e.to_string())?;
+                original
+            } else {
+                let picked = window
+                    .dialog()
+                    .file()
+                    .set_parent(&window)
+                    .set_title("Choose destination folder for restored model")
+                    .blocking_pick_folder();
+                let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+                    return Ok(false);
+                };
+                let resolved_plan = archive::plan_restore(&library, &model_id, Some(&path))?;
+                let effective = PathBuf::from(&resolved_plan.effective_dir);
+                secure_fs::Directory::create_tree(&effective).map_err(|e| e.to_string())?;
+                effective
+            }
         };
         archive::start_restore(&library, model_id, dest, false)?;
         Ok(true)
@@ -734,25 +670,19 @@ async fn archive_restore(
 }
 
 #[tauri::command]
-async fn archive_verify(state: AppLibrary<'_>, model_id: String) -> Result<String, String> {
+async fn archive_verify(state: AppLibrary<'_>, model_id: String) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
-    background(move || archive::verify_model(&library, &model_id)).await
-}
-
-#[allow(dead_code)]
-#[tauri::command]
-async fn archive_delete_preview(
-    state: AppLibrary<'_>,
-    model_id: String,
-) -> Result<llma::store::DeletePreview, String> {
-    let library = Arc::clone(state.inner());
-    background(move || archive::delete_preview(&library, &model_id)).await
+    background(move || {
+        archive::start_verify(&library, model_id)?;
+        Ok(true)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn archive_delete(
     state: AppLibrary<'_>,
-    app: AppHandle,
+    window: WebviewWindow,
     model_id: String,
 ) -> Result<Option<u64>, String> {
     let library = Arc::clone(state.inner());
@@ -767,7 +697,7 @@ async fn archive_delete(
                 preview.kept_shared_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
             )
         };
-        let confirmed = app
+        let confirmed = window
             .dialog()
             .message(format!(
                 "Delete archived copy of '{}'?\n\nDisk space reclaimed: {:.2} GB.{}",
@@ -775,6 +705,7 @@ async fn archive_delete(
                 preview.reclaimable_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
                 shared_note
             ))
+            .parent(&window)
             .title("Delete archived model")
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom(
@@ -794,9 +725,9 @@ async fn archive_delete(
 #[tauri::command]
 async fn archive_delete_originals(
     state: AppLibrary<'_>,
-    app: AppHandle,
+    window: WebviewWindow,
     model_id: String,
-) -> Result<Option<u64>, String> {
+) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
     background(move || {
         let (title, records) = archive::find_existing_originals(&library, &model_id)?;
@@ -804,14 +735,15 @@ async fn archive_delete_originals(
             return Err("No original model files remain in your library folders for this archive.".into());
         }
         let total: u64 = records.iter().map(|(r, _)| r.size).sum();
-        let confirmed = app
+        let confirmed = window
             .dialog()
             .message(format!(
-                "Permanently delete {} original file(s) for '{}' to reclaim {:.2} GB?\n\nYour SHA-256 verified lossless archive stays safely in the pack store and can be restored anytime.",
+                "Permanently delete {} original file(s) for '{}' to reclaim {:.2} GB?\n\nLoadedLLM will verify the archive and re-check every original file's SHA-256 before deleting. Your lossless archive stays safely in the pack store and can be restored anytime.",
                 records.len(),
                 title,
                 total as f64 / (1024.0 * 1024.0 * 1024.0)
             ))
+            .parent(&window)
             .title("Reclaim space — delete original files")
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom(
@@ -820,10 +752,10 @@ async fn archive_delete_originals(
             ))
             .blocking_show();
         if !confirmed {
-            return Ok(None);
+            return Ok(false);
         }
-        let freed = archive::delete_originals_checked(&library, &records)?;
-        Ok(Some(freed))
+        archive::start_delete_originals(&library, model_id, title, records)?;
+        Ok(true)
     })
     .await
 }
@@ -833,7 +765,7 @@ async fn archive_export(
     state: AppLibrary<'_>,
     window: WebviewWindow,
     model_id: String,
-) -> Result<Option<u64>, String> {
+) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
     background(move || {
         let save = window
@@ -845,10 +777,10 @@ async fn archive_export(
             .add_filter("LoadedLLM Model Archive", &["llma"])
             .blocking_save_file();
         let Some(path) = save.and_then(|f| f.into_path().ok()) else {
-            return Ok(None);
+            return Ok(false);
         };
-        let written = archive::export_cold(&library, &model_id, &path)?;
-        Ok(Some(written))
+        archive::start_export(&library, model_id, path)?;
+        Ok(true)
     })
     .await
 }
@@ -857,7 +789,7 @@ async fn archive_export(
 async fn archive_import(
     state: AppLibrary<'_>,
     window: WebviewWindow,
-) -> Result<Option<String>, String> {
+) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
     background(move || {
         let open = window
@@ -868,10 +800,10 @@ async fn archive_import(
             .add_filter("LoadedLLM Model Archive", &["llma"])
             .blocking_pick_file();
         let Some(path) = open.and_then(|f| f.into_path().ok()) else {
-            return Ok(None);
+            return Ok(false);
         };
-        let title = archive::import_cold(&library, &path)?;
-        Ok(Some(title))
+        archive::start_import(&library, path)?;
+        Ok(true)
     })
     .await
 }
@@ -983,19 +915,174 @@ fn show_mac_window(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()
 }
 
+fn parse_wait_pid_from(mut args: impl Iterator<Item = String>) -> Option<u32> {
+    while let Some(arg) = args.next() {
+        if arg == "--wait-pid" {
+            return args.next().and_then(|v| v.parse::<u32>().ok());
+        }
+        if let Some(rest) = arg.strip_prefix("--wait-pid=") {
+            return rest.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: std::time::Duration) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let millis = timeout.as_millis().min((u32::MAX - 1) as u128) as u32;
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if !handle.is_null() {
+            let _ = WaitForSingleObject(handle, millis);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: std::time::Duration) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        if !alive {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+fn focus_existing_window(title: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut std::ffi::c_void;
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    }
+    const SW_RESTORE: i32 = 9;
+    let title_w: Vec<u16> = std::ffi::OsStr::new(title)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+        if hwnd.is_null() {
+            return false;
+        }
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = SetForegroundWindow(hwnd);
+        true
+    }
+}
+
+#[cfg(windows)]
+fn show_startup_error(title: &str, message: &str) {
+    if message.contains("already running") && focus_existing_window(title) {
+        return;
+    }
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut std::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            kind: u32,
+        ) -> i32;
+    }
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONINFORMATION: u32 = 0x0000_0040;
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    let icon = if message.contains("already running") {
+        MB_ICONINFORMATION
+    } else {
+        MB_ICONERROR
+    };
+    let text_w: Vec<u16> = std::ffi::OsStr::new(message)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let title_w: Vec<u16> = std::ffi::OsStr::new(title)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text_w.as_ptr(), title_w.as_ptr(), MB_OK | icon);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_startup_error(title: &str, message: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        // Pass user-visible text as arguments, never as AppleScript source.
+        let _ = Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", "display alert (item 1 of argv) message (item 2 of argv)",
+                "-e", "end run", title, message]).status();
+    }
+    eprintln!("{title}: {message}");
+}
+
 fn main() {
-    tauri::Builder::default()
+    if let Some(pid) = parse_wait_pid_from(std::env::args().skip(1)) {
+        wait_for_pid_exit(pid, std::time::Duration::from_secs(10));
+    }
+    // Acquire the library before creating a window. Setup errors inside the event
+    // loop panic, and an early webview could request state before it was managed.
+    let context = tauri::generate_context!();
+    let initialize = || -> Result<_, String> {
+        // Standalone QA can only create a fresh, offline profile. Never accept a
+        // caller-supplied library path or migrate credentials into a test profile.
+        let scratch = if std::env::var("LOADEDLLM_TEST_ISOLATED").as_deref() == Ok("1") {
+            Some(tempfile::tempdir().map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let directory = match scratch.as_ref() {
+            Some(temp) => temp.path().join("profile"),
+            None => dirs::data_local_dir().ok_or("Cannot locate local application data.")?
+                .join(&context.config().identifier),
+        };
+        let lib = Library::open(directory)?;
+        if scratch.is_some() {
+            lib.edit(|cat| { cat.offline = true; Ok(()) })?;
+        }
+        Ok((lib, scratch))
+    };
+    let (library, scratch) = initialize().unwrap_or_else(|msg| {
+        show_startup_error("LoadedLLM", &msg);
+        std::process::exit(1);
+    });
+    let run_res = tauri::Builder::default()
+        .manage(Arc::clone(&library))
+        .manage(scratch)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::UpdateLock::default())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let directory = app.path().app_local_data_dir()?;
-            let library = Library::open(directory).map_err(std::io::Error::other)?;
-            library::watcher(&library);
-            app.manage(library);
+        .setup(move |app| {
+            let isolated = app.state::<Option<tempfile::TempDir>>().is_some();
+            library::watcher(&library, isolated);
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
-                show_mac_window(&window)?;
+                if let Err(error) = show_mac_window(&window) {
+                    show_startup_error("LoadedLLM", &error.to_string());
+                    std::process::exit(1);
+                }
             }
             Ok(())
         })
@@ -1005,6 +1092,7 @@ fn main() {
             updates::update_ready,
             updates::check_update,
             updates::install_update,
+            license_notices,
             catalog,
             transfer_list,
             scan,
@@ -1029,6 +1117,8 @@ fn main() {
             archive_start,
             archive_cancel,
             archive_clear_job,
+            archive_restore_plan,
+            archive_pick_restore_folder,
             archive_restore,
             archive_verify,
             archive_delete,
@@ -1043,7 +1133,11 @@ fn main() {
             quant_cancel,
             quant_clear_job
         ])
-        .run(tauri::generate_context!())
-        .expect("start LoadedLLM");
+        .run(context);
+    if let Err(err) = run_res {
+        let message = format!("LoadedLLM could not start: {err}");
+        show_startup_error("LoadedLLM", &message);
+        std::process::exit(1);
+    }
 }
 

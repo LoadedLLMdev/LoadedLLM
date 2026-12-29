@@ -1,5 +1,5 @@
 import { Layers3 } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import google from './assets/logos/google.png';
 import type { Model } from './types';
 
 const assets = import.meta.glob<string>('./assets/logos/*.webp', { query: '?url', import: 'default', eager: true });
@@ -32,17 +32,9 @@ const families = [
 export function ModelLogo({ model, className = '' }: { model: Pick<Model, 'creator' | 'title' | 'facts' | 'repo'>; className?: string }) {
   const identity = [model.creator, model.title, model.facts.family, model.repo?.id, model.facts.organization];
   const brand = identity.map(value => families.find(([, pattern]) => value && pattern.test(value))?.[0]).find(Boolean);
-  const logo = brand && assets[`./assets/logos/${brand}.webp`];
-  const tints: Partial<Record<NonNullable<typeof brand>, string>> = {
-    liquid: 'linear-gradient(145deg, #a4e9ff, #48a9ee)',
-    openai: 'linear-gradient(145deg, #b4f0cf, #51beae)',
-    flux: 'linear-gradient(145deg, #c4b1fa, #838aff)',
-    bonsai: 'linear-gradient(145deg, #ccfbbc, #50c9a8)'
-  };
-  const tint = brand && tints[brand];
+  const logo = brand === 'google' ? google : brand && assets[`./assets/logos/${brand}.webp`];
   return <span className={`model-logo ${className}`} aria-hidden="true" data-brand={brand || undefined}>
-    {logo && tint ? <span className="logo-tinted" style={{ '--logo': `url("${logo}")`, '--logo-color': tint } as CSSProperties}/>
-      : logo ? <img src={logo} alt="" decoding="async" draggable={false}/>
+    {logo ? <img src={logo} alt="" decoding="async" draggable={false}/>
       : <span className="logo-fallback"><Layers3 size="60%" strokeWidth={1.45}/></span>}
   </span>;
 }

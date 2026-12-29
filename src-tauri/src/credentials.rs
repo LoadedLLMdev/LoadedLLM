@@ -221,7 +221,11 @@ impl Store for Native<'_> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[path = "credentials_linux.rs"]
+mod linux;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 impl Store for Native<'_> {
     fn get(&self) -> Result<Option<String>> {
         Ok(None)
@@ -410,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[ignore = "uses a temporary isolated native credential"]
     fn isolated_native_store_roundtrip() {
         let name = format!("app.loadedllm.test.{:032x}", getrandom::u64().unwrap());

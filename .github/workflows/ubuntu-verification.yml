@@ -1,0 +1,98 @@
+name: Ubuntu native verification
+on:
+  push:
+    branches: [test/ubuntu-2404-x64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [production, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install desktop dependencies and test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libsecret-1-dev gnome-keyring dbus-x11 xdg-utils xvfb xauth xdotool imagemagick tesseract-ocr tesseract-ocr-eng libgomp1
+          node -v
+          rustc -V
+          uname -m
+          node scripts/package-source.mjs
+          sha256sum -c SHA256SUMS.txt
+          zip=$(realpath LoadedLLM-v*-source.zip)
+          echo "LOADEDLLM_TEST_ZIP=$zip" >> "$GITHUB_ENV"
+          unzip -q "$zip" -d "$RUNNER_TEMP/source"
+      - name: Build from extracted ZIP
+        if: matrix.check == 'production'
+        run: |
+          cd "$RUNNER_TEMP/source"
+          node scripts/build-source.mjs
+          exe=src-tauri/target/release/loadedllm
+          file "$exe"
+          sha256sum "$exe"
+          ldd "$exe"
+          install -Dm755 "$exe" "$RUNNER_TEMP/isolated/.local/bin/loadedllm"
+      - name: Verify standalone window and offline UI
+        if: matrix.check == 'production'
+        run: |
+          cd "$RUNNER_TEMP/isolated"
+          export HOME="$PWD" XDG_RUNTIME_DIR="$PWD/runtime" LOADEDLLM_TEST_ISOLATED=1
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' bash -eu <<'CHECK'
+          .local/bin/loadedllm &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          for attempt in {1..12}; do
+            sleep 3
+            kill -0 "$app"
+            xdotool search --onlyvisible --name LoadedLLM >/dev/null || continue
+            import -window root screen.png
+            tesseract screen.png stdout 2>/dev/null > ui.txt
+            if grep -Eiq 'Build your library|Choose a folder with local' ui.txt && grep -Eiq 'Offline settings|Add folder' ui.txt; then
+              cat ui.txt
+              exit 0
+            fi
+          done
+          cat ui.txt || true
+          exit 1
+          CHECK
+      - name: Check compiled paths
+        if: "!cancelled() && matrix.check == 'production'"
+        run: |
+          cd "$RUNNER_TEMP/source"
+          npm run verify:privacy -- dist src-tauri/target/release/loadedllm
+      - name: Run default tests
+        if: matrix.check == 'tests'
+        run: |
+          cd "$RUNNER_TEMP/source"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm run test:frontend
+          cargo test --locked --manifest-path llma/Cargo.toml
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-fail-fast
+      - name: Test ZIP unpack, keyring, verified quantizer and public model download
+        if: "!cancelled() && matrix.check == 'tests'"
+        run: |
+          cd "$RUNNER_TEMP/source"
+          export LOADEDLLM_PACKAGE_FIXTURES="$RUNNER_TEMP/fixtures" LOADEDLLM_TEST_UNPACK_ONLY=1
+          mkdir "$LOADEDLLM_PACKAGE_FIXTURES"
+          for file in llama-b13435-bin-{win-cpu-x64.zip,macos-arm64.tar.gz,ubuntu-x64.tar.gz}; do
+            curl --retry 3 -fsSL "https://github.com/ggml-org/llama.cpp/releases/download/b13435/$file" -o "$LOADEDLLM_PACKAGE_FIXTURES/$file"
+          done
+          dbus-run-session -- bash -eu <<'CHECK'
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/keyring"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          printf 'disposable' | gnome-keyring-daemon --unlock --components=secrets
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --exact source_update::tests::source_package_build credentials::tests::isolated_native_store_roundtrip quant_package::tests::official_archives_unpack_without_running_tools quantize::native_quantizer_roundtrip transfers::tests::public_hub_verified_download --test-threads=1 --nocapture
+          CHECK

@@ -192,6 +192,8 @@ fn build(dir: &Path, progress: &Channel<u8>) -> Result<PathBuf> {
     let release = dir.join("src-tauri/target/release");
     let output = if cfg!(windows) {
         release.join("loadedllm.exe")
+    } else if cfg!(target_os = "linux") {
+        release.join("loadedllm")
     } else {
         release.join("bundle/macos/LoadedLLM.app")
     };
@@ -200,7 +202,7 @@ fn build(dir: &Path, progress: &Channel<u8>) -> Result<PathBuf> {
 }
 
 fn validate(output: &Path) -> Result<()> {
-    let file = if cfg!(windows) {
+    let file = if !cfg!(target_os = "macos") {
         output.to_owned()
     } else {
         output.join("Contents/MacOS/loadedllm")

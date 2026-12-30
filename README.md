@@ -8,7 +8,7 @@
 
 A free, open-source desktop app for lossless compression, offline quantization, downloads, and model management on Windows x64, Apple Silicon Macs and Linux x64 (Ubuntu 24.04).
 
-[Install with an agent](#install-with-an-agent) · [Storage results](#storage-results) · [Using LoadedLLM](#using-loadedllm) · [Privacy](#privacy) · [MIT license](LICENSE) · [Release notes](RELEASE_NOTES.md)
+[Latest release](https://github.com/LoadedLLMdev/LoadedLLM/releases/latest) · [Install with an agent](#install-with-an-agent) · [Storage results](#storage-results) · [Using LoadedLLM](#using-loadedllm) · [Privacy](#privacy) · [MIT license](LICENSE) · [Release notes](RELEASE_NOTES.md)
 
 </div>
 
@@ -38,8 +38,9 @@ These are individual developer tests. Sizes are rounded. Savings depend on the w
 
 Public builds are compiled on your machine. Give the prompt below to a coding agent with terminal access. It will check the [release assets](https://github.com/LoadedLLMdev/LoadedLLM/releases), ask before installing missing tools, and build the app locally.
 
-> **Release availability**
-> Installation requires a stable release with a named source ZIP and matching checksum. If you see only prereleases or automatic GitHub archives, the public build is not ready yet.
+> **Current release** · [LoadedLLM v1.0.0](https://github.com/LoadedLLMdev/LoadedLLM/releases/tag/v1.0.0) · [Source ZIP](https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v1.0.0/LoadedLLM-v1.0.0-source.zip) · [SHA-256 checksum](https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v1.0.0/SHA256SUMS.txt)
+>
+> Verify the named ZIP before extraction. The automatic GitHub source archives have different contents.
 
 ### Build and open
 
@@ -146,7 +147,7 @@ install -Dm755 src-tauri/target/release/loadedllm "$HOME/.local/bin/loadedllm"
 "$HOME/.local/bin/loadedllm"
 ```
 
-The native executable includes the UI and uses system libraries. Keep the runtime libraries installed. No development server is required. Source updates need a writable installation folder, build tools on PATH and space to build. The private binary beta is limited to Windows and macOS.
+The native executable includes the UI and uses system libraries. Keep the runtime libraries installed. No development server is required. Source updates need a writable installation folder, build tools on PATH and space to build.
 
 **Linux limitations** — Ubuntu 24.04 x86-64 was tested under Xvfb. Other distributions, ARM, Wayland, physical GPUs and large-model workloads remain unverified. Use local filesystems with advisory locks and atomic no-overwrite renames. Avoid symlinks and hard-linked model files. Close other writers before changing a library. Quantization runs a verified CPU helper from the app data directory, which must allow execution and have a path without colon, semicolon or dollar-sign characters.
 
@@ -209,7 +210,7 @@ Use a complete F16, BF16 or F32 GGUF for best quality. Quantization creates a se
 
 Open **Settings → App updates → Check for updates**. Public builds check on launch and every 24 hours while online unless disabled. Choose **Build & Restart** to download the versioned ZIP, verify its signature and signed version, and compile locally. This runs release build scripts and downloads locked dependencies. Allow several minutes, free disk space and an internet connection. Keep the app open. The app stages the new build beside the installed copy and keeps the previous version as a backup.
 
-Clients from the old binary release channel need a one-time source installation. Private beta testers keep using the separate signed binary feed. Signing a source ZIP does not provide Apple notarization or a Windows publisher certificate.
+Clients from the old binary release channel need a one-time source installation. Signing a source ZIP does not provide Apple notarization or a Windows publisher certificate.
 
 <details>
 <summary>Development and release notes</summary>
@@ -245,7 +246,7 @@ Generate a standalone HTML preview with `npm run preview:html`. Production build
 
 ### Publishing updates (repository checkout only)
 
-A push to `main` runs checks. Confirm **Ubuntu native verification** passed for the release commit before tagging. Public source releases use version tags. To publish private binaries, run **Private beta** manually from `main` in GitHub Actions after reviewing the target platform notices and permissions.
+A push to `main` runs checks. Confirm **Ubuntu native verification** passed for the release commit before tagging. Public source releases use version tags.
 
 Keep the stable private signing key and a secure backup outside Git. Bump the version in Tauri, package manifests and lockfiles. Only push a matching `vX.Y.Z` tag when ready for public distribution. CI checks Windows and macOS builds before attaching the source ZIP and checksum to a GitHub release. Review the release and test it before offering it in the app.
 
@@ -255,7 +256,7 @@ On the signing machine, use PowerShell 7.4 or later at the tagged commit. Use th
 ./scripts/publish-update.ps1 -SourceSha256 <zip-digest> -Publish
 ```
 
-Omitting `-Publish` still creates a local manifest commit. Publishing updates `source.json` on the `updates` branch and leaves the legacy feed intact.
+Omitting `-Publish` writes a local signed manifest without committing it. Publishing updates `source.json` on the `updates` branch and leaves the legacy feed intact.
 
 GitHub counts downloads of the named source ZIP, including repeat downloads and updates. These counts do not measure unique installs.
 

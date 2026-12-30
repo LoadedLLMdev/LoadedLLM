@@ -27,7 +27,6 @@ Thumbs.db
 *.p12
 *.pfx
 *.pem
-!/.github/beta/transport.pem
 *.mobileprovision
 *.keystore
 *.jks

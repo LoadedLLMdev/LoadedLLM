@@ -79,9 +79,13 @@ jobs:
           set -euo pipefail
           node scripts/package-source.mjs
           file="LoadedLLM-$GITHUB_REF_NAME-source.zip"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "LoadedLLM $GITHUB_REF_NAME" \
-            --notes-file RELEASE_NOTES.md \
-            "$file" SHA256SUMS.txt
-          gh release download "$GITHUB_REF_NAME" --dir verified
-          cd verified
-          sha256sum --check SHA256SUMS.txt
+          # Publishing an existing draft can itself trigger the tag workflow.
+          # Check the published bytes without replacing its notes or assets.
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "LoadedLLM $GITHUB_REF_NAME" \
+              --notes-file RELEASE_NOTES.md \
+              "$file" SHA256SUMS.txt
+          fi
+          gh release download "$GITHUB_REF_NAME" --dir verified --pattern "$file" --pattern SHA256SUMS.txt
+          cmp SHA256SUMS.txt verified/SHA256SUMS.txt
+          (cd verified && sha256sum --check ../SHA256SUMS.txt)

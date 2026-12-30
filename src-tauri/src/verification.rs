@@ -13,27 +13,48 @@ use std::{
     fs,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-pub(crate) struct TestDirectory(pub(crate) PathBuf);
+// Keep the directory owner alive alongside the physical path used by no-follow opens.
+pub(crate) struct TestDirectory(pub(crate) PathBuf, tempfile::TempDir);
 
 impl TestDirectory {
     pub(crate) fn new() -> Self {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("loadedllm-test-{}-{time}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        Self(fs::canonicalize(dir).unwrap())
+        let dir = tempfile::Builder::new()
+            .prefix("loadedllm-test-")
+            .tempdir()
+            .expect("create isolated test directory");
+        Self(fs::canonicalize(dir.path()).unwrap(), dir)
     }
 }
 
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+#[test]
+fn concurrent_test_directories_are_unique_and_cleaned_independently() {
+    use std::sync::{Arc, Barrier};
+    let start = Arc::new(Barrier::new(8));
+    let workers: Vec<_> = (0..8)
+        .map(|_| {
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                (0..8).map(|_| TestDirectory::new()).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let mut live = BTreeMap::new();
+    for worker in workers {
+        for dir in worker.join().unwrap() {
+            assert_eq!(dir.0, fs::canonicalize(dir.1.path()).unwrap());
+            fs::File::create_new(dir.0.join("marker")).unwrap();
+            assert!(live.insert(dir.0.clone(), dir).is_none());
+        }
+    }
+    assert_eq!(live.len(), 64);
+    for (path, dir) in live {
+        assert!(path.join("marker").is_file());
+        drop(dir);
+        assert!(!path.try_exists().unwrap());
     }
 }
 

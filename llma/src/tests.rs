@@ -10,23 +10,27 @@ use crate::store::{collect_input_from_path, PackStore};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct TempDir(PathBuf);
 impl TempDir {
     fn new(tag: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         // Use target/test-tmp inside workspace so tests work cleanly in sandboxed environments
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("test-tmp");
-        let _ = fs::create_dir_all(&base);
-        let dir = base.join(format!("{tag}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        fs::create_dir_all(&base).unwrap();
+        // A reused PID may have stale fixtures. Only own a leaf we created.
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("{tag}-{}-{id}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create isolated compression test directory: {e}"),
+            }
+        }
     }
 }
 impl Drop for TempDir {

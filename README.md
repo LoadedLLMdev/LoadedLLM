@@ -235,7 +235,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml source_package_build --
 cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --exact credentials::tests::isolated_native_store_roundtrip quant_package::tests::official_archives_unpack_without_running_tools quantize::native_quantizer_roundtrip transfers::tests::public_hub_verified_download --test-threads=1
 ```
 
-For 1.0.0, expect 63 default tests on Windows and 65 on macOS or Linux, one source build and four integration tests. The lock test starts its own helper subprocess. Count the parent test once.
+For 1.0.0, expect 64 default tests on Windows and 66 on macOS or Linux, one source build and four integration tests. The lock test starts its own helper subprocess. Count the parent test once.
 
 The command `cargo run --release --locked --manifest-path llma/Cargo.toml -- bench --size-mb 16` uses synthetic weights. To measure real savings, archive a disposable copy into an empty store, restore into a fresh directory and compare every SHA-256. Record model revision, mode, physical store bytes, drive, hardware and elapsed time. Measure shared variants separately.
 

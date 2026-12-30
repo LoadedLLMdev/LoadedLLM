@@ -12,6 +12,8 @@ Thumbs.db
 /.local-archive/
 /src-tauri/target-phase*/
 /AUDIT.md
+/NEW_AUDIT.md
+/LoadedLLM-Launch-Film/
 /PHASE_*_REPORT.md
 /LoadedLLM-v*-source.zip
 /SHA256SUMS.txt

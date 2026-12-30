@@ -413,7 +413,7 @@ impl Directory {
                 }
                 raw_seen += 1;
                 if raw_seen > max_raw {
-                    return Err(bad("Directory entry budget exceeded"));
+                    return Err(io::Error::other("Directory entry budget exceeded"));
                 }
                 if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                     let wide: Vec<u16> = buffer[name_at..name_at + length]
@@ -423,7 +423,7 @@ impl Directory {
                     let name = OsString::from_wide(&wide);
                     if validate_segment(&name).is_ok() {
                         if entries.len() == remaining {
-                            return Err(bad("Directory entry budget exceeded"));
+                            return Err(io::Error::other("Directory entry budget exceeded"));
                         }
                         entries.push(Entry {
                             name,

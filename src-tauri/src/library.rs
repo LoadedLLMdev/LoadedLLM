@@ -74,6 +74,7 @@ pub struct Library {
     pub inner: Mutex<Inner>,
     pub data_dir: PathBuf,
     pub archive: Mutex<crate::archive::ArchiveState>,
+    pub job_start: Mutex<()>,
     pub archive_refresh: Mutex<()>,
     pub quant: Mutex<crate::quantize::QuantState>,
     credential_lock: Mutex<()>,
@@ -168,6 +169,7 @@ impl Library {
             }),
             data_dir: dir,
             archive: Mutex::new(crate::archive::ArchiveState::default()),
+            job_start: Mutex::new(()),
             archive_refresh: Mutex::new(()),
             quant: Mutex::new(crate::quantize::QuantState::default()),
             credential_lock: Mutex::new(()),
@@ -366,6 +368,14 @@ impl Library {
         let mut drives = BTreeMap::new();
         let mut budget = scanner::INITIAL_INDEX_BUDGET;
         let archive_path = self.archive_store_dir();
+        let archive_configured = self
+            .inner
+            .lock()
+            .unwrap()
+            .catalog
+            .archive_store
+            .as_ref()
+            .is_some_and(|p| !p.trim().is_empty());
         for root in &roots {
             let scan = scanner::scan_root_excluding(root, &known, &mut budget, Some(&archive_path));
             if scan.issue.is_some() {
@@ -385,6 +395,14 @@ impl Library {
                     .into_iter()
                     .map(|record| (record.path.clone(), record)),
             );
+        }
+        if archive_configured {
+            let archive_drive = drive_key(&archive_path.to_string_lossy());
+            if !drives.contains_key(&archive_drive) {
+                if let Ok((free, total)) = Directory::open(&archive_path).and_then(|d| d.space()) {
+                    drives.insert(archive_drive, DriveSpace { free, total });
+                }
+            }
         }
         {
             let mut inner = self.inner.lock().unwrap();

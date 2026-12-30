@@ -1339,6 +1339,7 @@ fn download_parallel(
                         };
 
                         let mut written = 0u64;
+                        let mut disk_budget = 0u64;
                         let mut chunk_failed = false;
                         while written < expected_len {
                             if stop_ref.load(Ordering::Acquire) || !still_running(library, job) {
@@ -1362,16 +1363,19 @@ fn download_parallel(
                                     break;
                                 }
                             };
-                            if let Err(e) =
-                                check_disk(directory, expected_len.saturating_sub(written))
-                            {
-                                set_err_ref(e);
-                                return;
+                            if disk_budget < n as u64 {
+                                disk_budget =
+                                    (8 * 1024 * 1024u64).min(expected_len.saturating_sub(written));
+                                if let Err(e) = check_disk(directory, disk_budget) {
+                                    set_err_ref(e);
+                                    return;
+                                }
                             }
                             if let Err(e) = write_all_at(file_ref, start + written, &buf[..n]) {
                                 set_err_ref(e.to_string());
                                 return;
                             }
+                            disk_budget = disk_budget.saturating_sub(n as u64);
                             written += n as u64;
                             rx_ref.fetch_add(n as u64, Ordering::Relaxed);
                         }
@@ -1589,6 +1593,7 @@ fn transfer_with_transport(
             // Reuse an existing file if it passes full size, single-link, and cryptographic hash
             // verification (e.g. shared mmproj/dspark/config files from an earlier quant download).
             if verify_file(&mut published, &expected, size, || still_running(library, job))? {
+                let _ = discard_partial(job);
                 remove_recovery(&library.data_dir, &job.id);
                 progress(library, &job.id, size, Some(size), 0);
                 return Ok(Some(output));
@@ -2397,6 +2402,35 @@ mod tests {
             .unwrap();
             assert!(done.is_some());
             assert_eq!(fs::read(dest_dir.path().join(filename)).unwrap(), payload);
+        }
+
+        // 6. Regression for L-4: reusing an already-complete destination cleans up any prior .partial file
+        {
+            let temp = TestDirectory::new();
+            let (library, job) = setup_download_job(&temp, &remote);
+            let (dest_dir, filename) = destination(&job, true).unwrap();
+            let (stage_file, staged_name) =
+                stage(&library, &job, &dest_dir, remote.clone()).unwrap();
+            drop(stage_file);
+            assert!(dest_dir.path().join(&staged_name).is_file());
+            // Destination is completed externally with matching verified bytes
+            fs::write(dest_dir.path().join(filename), &payload).unwrap();
+            let transport = MockRangeTransport::new(payload.clone());
+            let live = reload_job(&library, &job.id);
+            let done = transfer_with_transport(
+                &library,
+                &live,
+                remote.clone(),
+                &transport,
+                chunk_sz * 2,
+                chunk_sz,
+            )
+            .unwrap();
+            assert!(done.is_some());
+            assert!(
+                !dest_dir.path().join(&staged_name).exists(),
+                "Orphaned .partial file should be removed when reusing verified destination"
+            );
         }
     }
 

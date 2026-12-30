@@ -260,39 +260,114 @@ fn explorer() -> Result<Command, String> {
     ))
 }
 
+fn resolve_reveal_target(library: &Library, path: &str) -> Result<(String, bool), String> {
+    let want = display_path(path);
+    // 1. Indexed library file (exact key or case-insensitive display_path match on Windows/macOS).
+    let indexed = {
+        let inner = library.inner.lock().unwrap();
+        inner.catalog.files.get(path).cloned().or_else(|| {
+            inner
+                .catalog
+                .files
+                .values()
+                .find(|r| model::same_path(&display_path(&r.path), &want))
+                .cloned()
+        })
+    };
+    if let Some(rec) = indexed {
+        let (_directory, _file) = scanner::checked_file(&rec, secure_fs::FileAccess::Read)
+            .map_err(|error| error.to_string())?;
+        return Ok((display_path(&rec.path), false));
+    }
+
+    // 2. Completed quantization output file (may not be indexed yet or may lack \\?\ prefix).
+    let quant_output = library
+        .quant
+        .lock()
+        .unwrap()
+        .job
+        .as_ref()
+        .filter(|j| j.state == "done")
+        .and_then(|j| j.output_path.clone());
+    if let Some(out) = quant_output {
+        if model::same_path(&display_path(&out), &want) {
+            let clean = display_path(&out);
+            let (_dir, _file) = secure_fs::open_user_file(
+                std::path::Path::new(&clean),
+                secure_fs::FileAccess::Read,
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok((clean, false));
+        }
+    }
+
+    // 3. Completed archive operation destination (restored folder or exported .llma file).
+    let archive_dest = library
+        .archive
+        .lock()
+        .unwrap()
+        .job
+        .as_ref()
+        .filter(|j| j.state == "done")
+        .and_then(|j| j.summary.as_ref())
+        .and_then(|s| s.destination.clone());
+    if let Some(dest) = archive_dest {
+        if model::same_path(&display_path(&dest), &want) {
+            let clean = display_path(&dest);
+            let p = std::path::Path::new(&clean);
+            if secure_fs::Directory::open(p).is_ok() {
+                return Ok((clean, true));
+            }
+            let (_dir, _file) = secure_fs::open_user_file(p, secure_fs::FileAccess::Read)
+                .map_err(|error| error.to_string())?;
+            return Ok((clean, false));
+        }
+    }
+
+    Err("This file is no longer in the library.".into())
+}
+
 #[tauri::command]
 async fn reveal_file(state: AppLibrary<'_>, path: String) -> Result<(), String> {
     let library = Arc::clone(state.inner());
     background(move || {
-        let (_directory, _file) =
-            scanner::checked_file(&library.file(&path)?, secure_fs::FileAccess::Read)
-                .map_err(|error| error.to_string())?;
-        let target = display_path(&path);
+        let (target, is_dir) = resolve_reveal_target(&library, &path)?;
         if target.contains('"') || target.chars().any(|c| c.is_control()) {
             return Err("Unsupported characters in file path.".into());
         }
         #[cfg(windows)]
         {
-            explorer()?
-                .raw_arg(format!("/select,\"{target}\""))
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            if is_dir {
+                explorer()?
+                    .raw_arg(format!("\"{target}\""))
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            } else {
+                explorer()?
+                    .raw_arg(format!("/select,\"{target}\""))
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            }
         }
         #[cfg(target_os = "macos")]
         {
-            Command::new("open")
-                .arg("-R")
-                .arg(&target)
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("open");
+            if !is_dir {
+                cmd.arg("-R");
+            }
+            cmd.arg(&target).spawn().map_err(|e| e.to_string())?;
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let parent = std::path::Path::new(&target)
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("/"));
+            let open_target = if is_dir {
+                std::path::Path::new(&target)
+            } else {
+                std::path::Path::new(&target)
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("/"))
+            };
             Command::new("/usr/bin/xdg-open")
-                .arg(parent)
+                .arg(open_target)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         }
@@ -544,7 +619,7 @@ async fn choose_archive_store(
         let dir = secure_fs::Directory::open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let clean = display_path(&model::path_key(dir.path()));
-        archive::ensure_no_archive_job(&library)?;
+        let _start = archive::reserve_job_start(&library)?;
         if library.inner.lock().unwrap().catalog.roots.iter().any(|root|
             std::path::Path::new(&display_path(&root.path)).starts_with(&clean)) {
             return Err("Choose a dedicated archive subfolder outside or below your library roots.".into());
@@ -557,6 +632,7 @@ async fn choose_archive_store(
             Ok(())
         })?;
         archive::invalidate_cache(&library);
+        library.request_scan(true);
         Ok(Some(clean))
     })
     .await
@@ -1141,3 +1217,116 @@ fn main() {
     }
 }
 
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_reveal_target_supports_indexed_quantized_restored_and_exported_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root_dir = tmp.path().join("library");
+        let restore_dir = tmp.path().join("restored-model");
+        let export_file = tmp.path().join("portable.llma");
+        let quant_file = tmp.path().join("Q4_K_M").join("model-Q4_K_M.gguf");
+        let unindexed = tmp.path().join("secret.txt");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::create_dir_all(quant_file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&restore_dir).unwrap();
+        let indexed_file = root_dir.join("base.gguf");
+        std::fs::write(&indexed_file, b"GGUFbase").unwrap();
+        std::fs::write(&export_file, b"LLMAv001").unwrap();
+        std::fs::write(&unindexed, b"private").unwrap();
+
+        let lib = Library::open(data_dir).unwrap();
+        lib.add_roots(vec![root_dir.clone()]).unwrap();
+        lib.scan_now().unwrap();
+
+        // 1. Indexed file works with both canonical key and plain display path
+        let indexed_key = lib
+            .inner
+            .lock()
+            .unwrap()
+            .catalog
+            .files
+            .keys()
+            .find(|k| k.ends_with("base.gguf"))
+            .cloned()
+            .unwrap();
+        let (target1, is_dir1) = resolve_reveal_target(&lib, &indexed_key).unwrap();
+        assert!(!is_dir1 && target1.ends_with("base.gguf"));
+        let (target2, is_dir2) = resolve_reveal_target(&lib, &display_path(&indexed_key)).unwrap();
+        assert!(!is_dir2 && target2.ends_with("base.gguf"));
+
+        // 2. Arbitrary unindexed file is rejected
+        assert!(resolve_reveal_target(&lib, &unindexed.to_string_lossy()).is_err());
+
+        // 3. Completed quantization output is accepted even without \\?\ prefix
+        std::fs::write(&quant_file, b"GGUFquant").unwrap();
+        assert!(resolve_reveal_target(&lib, &quant_file.to_string_lossy()).is_err());
+        lib.quant.lock().unwrap().job = Some(quantize::QuantJobStatus {
+            state: "done".into(),
+            stage: "done".into(),
+            model_title: "Base".into(),
+            recipe_name: "Q4_K_M".into(),
+            tensors_done: 1,
+            tensors_total: 1,
+            percent: 100.0,
+            elapsed_secs: 1,
+            eta_secs: None,
+            bytes_written: 9,
+            source_bytes: 8,
+            source_precision: Some("BF16".into()),
+            output_path: Some(display_path(&quant_file.to_string_lossy())),
+            message: None,
+            error: None,
+        });
+        let (q_target, q_is_dir) =
+            resolve_reveal_target(&lib, &display_path(&quant_file.to_string_lossy())).unwrap();
+        assert!(!q_is_dir && q_target.ends_with("model-Q4_K_M.gguf"));
+
+        // 4. Completed restore directory resolves with is_dir = true
+        let make_summary = |kind: &str, dest: &std::path::Path| archive::ArchiveJobStatus {
+            kind: kind.into(),
+            state: "done".into(),
+            model_index: 1,
+            model_count: 1,
+            progress: None,
+            results: Vec::new(),
+            message: None,
+            error: None,
+            elapsed_secs: 1.0,
+            stage_eta_secs: None,
+            smoothed_speed_bps: 0,
+            stalled: false,
+            cancellable: false,
+            summary: Some(archive::OperationSummary {
+                kind: kind.into(),
+                title: "Base".into(),
+                original_bytes: 8,
+                stored_bytes: 8,
+                saved_bytes: 0,
+                deduped_bytes: 0,
+                delta_chunks: 0,
+                file_count: 1,
+                compress_ms: 0,
+                verify_ms: 0,
+                total_ms: 1000,
+                avg_speed_bps: 8,
+                verified_sha256: true,
+                destination: Some(display_path(&dest.to_string_lossy())),
+                destination_in_library: false,
+            }),
+        };
+        lib.archive.lock().unwrap().job = Some(make_summary("restore", &restore_dir));
+        let (r_target, r_is_dir) =
+            resolve_reveal_target(&lib, &display_path(&restore_dir.to_string_lossy())).unwrap();
+        assert!(r_is_dir && r_target.ends_with("restored-model"));
+
+        // 5. Completed export .llma file resolves with is_dir = false
+        lib.archive.lock().unwrap().job = Some(make_summary("export", &export_file));
+        let (e_target, e_is_dir) =
+            resolve_reveal_target(&lib, &display_path(&export_file.to_string_lossy())).unwrap();
+        assert!(!e_is_dir && e_target.ends_with("portable.llma"));
+    }
+}

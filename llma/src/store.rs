@@ -3080,7 +3080,7 @@ impl PackStore {
         &self,
         manifest: &ModelManifest,
         cancel: Option<&Arc<AtomicBool>>,
-        mut on_bytes: impl FnMut(u64, &str),
+        on_bytes: impl FnMut(u64, &str),
     ) -> io::Result<()> {
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
             return Err(io::Error::new(
@@ -3090,6 +3090,17 @@ impl PackStore {
         }
         validate_manifest(manifest)?;
         let pack_index = self.load_pack_index()?;
+        self.verify_segments(manifest, &pack_index, cancel, on_bytes, |_, _| {})
+    }
+
+    fn verify_segments(
+        &self,
+        manifest: &ModelManifest,
+        pack_index: &PackIndex,
+        cancel: Option<&Arc<AtomicBool>>,
+        mut on_bytes: impl FnMut(u64, &str),
+        mut on_segment: impl FnMut(&SegmentRef, &[u8]),
+    ) -> io::Result<()> {
         let pool = PackHandlePool::new(self.root.join("packs"));
         let mut verified_total = 0u64;
         let mut last_tick = Instant::now();
@@ -3101,8 +3112,12 @@ impl PackStore {
                     "Operation cancelled",
                 ));
             }
+            let mut segments = f.segments.iter();
             let (decoded_len, actual_sha) =
-                self.stream_decode_file(f, &pack_index, &pool, cancel, |chunk| {
+                self.stream_decode_file(f, pack_index, &pool, cancel, |chunk| {
+                    if let Some(segment) = segments.next() {
+                        on_segment(segment, chunk);
+                    }
                     verified_total += chunk.len() as u64;
                     if last_tick.elapsed().as_millis() >= 120 {
                         last_tick = Instant::now();
@@ -3404,7 +3419,7 @@ impl PackStore {
 
         let total_bytes: u64 = req_blobs
             .iter()
-            .filter_map(|id| pack_index.blobs.get(id).map(|loc| loc.len))
+            .map(|id| self.blob_disk_size(id, &pack_index))
             .sum();
         on_progress("exporting", 0, total_bytes);
 
@@ -3706,12 +3721,44 @@ impl PackStore {
         }
         commit_guard.disarm();
 
-        // Verify full decode + BLAKE3 + SHA-256 before committing manifest!
+        // Verify full decode + BLAKE3 + SHA-256 before committing manifest, and collect
+        // standalone chunk sketches in the same pass so future archives can delta-compress
+        // against imported base models without any extra disk reads.
         let verify_total = manifest.original_bytes;
         on_progress("verifying", 0, verify_total);
-        if let Err(err) = self.verify_manifest_in_memory(&manifest, cancel, |done, _file| {
-            on_progress("verifying", done, verify_total);
-        }) {
+        let mut imported_sketches: Vec<SketchEntry> = Vec::new();
+        let mut seen_sketches = HashSet::new();
+        let verify_res = self.verify_segments(
+            &manifest,
+            &pack_index,
+            cancel,
+            |done, _| on_progress("verifying", done, verify_total),
+            |segment, chunk| {
+                if let SegmentRef::Chunk {
+                    blob_id,
+                    uncompressed_len,
+                    codec,
+                    dtype,
+                    tensor_name,
+                    chunk_index,
+                    ..
+                } = segment
+                {
+                    if !codec.is_delta() && seen_sketches.insert(blob_id.clone()) {
+                        imported_sketches.push(SketchEntry {
+                            blob_id: blob_id.clone(),
+                            model_id: manifest.model_id.clone(),
+                            dtype: *dtype,
+                            uncompressed_len: *uncompressed_len,
+                            tensor_name: tensor_name.clone(),
+                            chunk_index: *chunk_index,
+                            sketch: TensorSketch::compute(chunk, *dtype),
+                        });
+                    }
+                }
+            },
+        );
+        if let Err(err) = verify_res {
             let _ = self.gc_unlocked();
             return Err(err);
         }
@@ -3722,6 +3769,24 @@ impl PackStore {
         if let Err(err) = self.atomic_write(&manifest_dest, &pretty) {
             let _ = self.gc_unlocked();
             return Err(err);
+        }
+        if !imported_sketches.is_empty() {
+            let mut sketch_index = self.load_sketch_index();
+            let existing_ids: HashSet<String> = sketch_index
+                .entries
+                .iter()
+                .map(|e| e.blob_id.clone())
+                .collect();
+            let mut added = false;
+            for s in imported_sketches {
+                if !existing_ids.contains(&s.blob_id) {
+                    sketch_index.entries.push(s);
+                    added = true;
+                }
+            }
+            if added {
+                let _ = self.save_sketch_index(&sketch_index);
+            }
         }
         Ok(manifest)
     }

@@ -79,6 +79,7 @@ pub(crate) struct ProgressTracker {
     stage_start: Instant,
     last_stage: String,
     last_bytes: u64,
+    last_sample_bytes: u64,
     last_advance: Instant,
     last_sample: Instant,
     ema_bps: Option<f64>,
@@ -92,6 +93,7 @@ impl ProgressTracker {
             stage_start: now,
             last_stage: String::new(),
             last_bytes: 0,
+            last_sample_bytes: 0,
             last_advance: now,
             last_sample: now,
             ema_bps: None,
@@ -104,20 +106,22 @@ impl ProgressTracker {
             self.last_stage = stage.to_string();
             self.stage_start = now;
             self.last_bytes = bytes_done;
+            self.last_sample_bytes = bytes_done;
             self.last_advance = now;
             self.last_sample = now;
             self.ema_bps = None;
         } else {
             let dt = now.duration_since(self.last_sample).as_secs_f64();
             if bytes_done > self.last_bytes {
-                let delta = (bytes_done - self.last_bytes) as f64;
                 if dt >= 0.08 {
+                    let delta = bytes_done.saturating_sub(self.last_sample_bytes) as f64;
                     let inst_bps = delta / dt;
                     self.ema_bps = Some(match self.ema_bps {
                         Some(prev) => prev * 0.78 + inst_bps * 0.22,
                         None => inst_bps,
                     });
                     self.last_sample = now;
+                    self.last_sample_bytes = bytes_done;
                 }
                 self.last_bytes = bytes_done;
                 self.last_advance = now;
@@ -570,9 +574,7 @@ pub fn start_archive(
     requests: Vec<ArchiveModelRequest>,
     mode: String,
 ) -> Result<(), String> {
-    if crate::updates::is_updating() {
-        return Err("An update is being installed. Wait for the restart.".into());
-    }
+    ensure_no_archive_job(library)?;
     let inputs = build_inputs(library, &requests)?;
     let store_dir = library.archive_store_dir();
     let mode = parse_mode(&mode);
@@ -599,6 +601,7 @@ pub fn start_archive(
 
     let cancel = Arc::new(AtomicBool::new(false));
     {
+        let _start = reserve_job_start(library)?;
         let mut state = library.archive.lock().unwrap();
         if state.job.as_ref().is_some_and(|j| j.state == "running") {
             return Err("Another archive or restore job is already running.".into());
@@ -943,9 +946,7 @@ pub fn start_restore(
     dest_dir: PathBuf,
     overwrite: bool,
 ) -> Result<(), String> {
-    if crate::updates::is_updating() {
-        return Err("An update is being installed. Wait for the restart.".into());
-    }
+    ensure_no_archive_job(library)?;
     let store_dir = library.archive_store_dir();
     let (title, original_bytes, file_count) = {
         let store = open_store(library)?;
@@ -972,6 +973,7 @@ pub fn start_restore(
     let dest_in_library = path_in_known_library_root(library, &dest_dir);
     let cancel = Arc::new(AtomicBool::new(false));
     {
+        let _start = reserve_job_start(library)?;
         let mut state = library.archive.lock().unwrap();
         if state.job.as_ref().is_some_and(|j| j.state == "running") {
             return Err("Another archive or restore job is already running.".into());
@@ -1115,6 +1117,16 @@ pub fn start_restore(
     Ok(())
 }
 
+// Hold this guard through publication of the running state so two job types
+// cannot both observe an idle library and then start concurrently.
+pub(crate) fn reserve_job_start(
+    library: &Library,
+) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    let guard = library.job_start.lock().unwrap();
+    ensure_no_archive_job(library)?;
+    Ok(guard)
+}
+
 pub(crate) fn ensure_no_archive_job(library: &Library) -> Result<(), String> {
     if crate::updates::is_updating() {
         return Err("An update is being installed. Wait for the restart.".into());
@@ -1147,7 +1159,7 @@ fn start_job_slot(
     kind: &str,
     model_count: usize,
 ) -> Result<Arc<AtomicBool>, String> {
-    ensure_no_archive_job(library)?;
+    let _start = reserve_job_start(library)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let mut state = library.archive.lock().unwrap();
     if state.job.as_ref().is_some_and(|j| j.state == "running") {
@@ -1645,7 +1657,7 @@ pub fn start_delete_originals(
             }
         };
         if records.iter().any(|(rec, hash)| !manifest.files.iter().any(|f|
-            display_path(&f.original_path) == display_path(&rec.path)
+            crate::model::same_path(&display_path(&f.original_path), &display_path(&rec.path))
                 && f.byte_len == rec.size && f.sha256.eq_ignore_ascii_case(hash))) {
             finish_job_error(&lib, tracker.elapsed_ms(), false,
                 "Archive contents changed. No files were deleted.".into());
@@ -1893,7 +1905,7 @@ pub fn delete_preview(library: &Library, model_id: &str) -> Result<DeletePreview
 }
 
 pub fn delete_archived(library: &Library, model_id: &str) -> Result<u64, String> {
-    ensure_no_archive_job(library)?;
+    let _start = reserve_job_start(library)?;
     let store = open_store(library)?;
     let res = store.delete_model(model_id).map_err(|e| e.to_string());
     invalidate_cache(library);
@@ -1920,7 +1932,7 @@ pub fn find_existing_originals(
         }
         let want = display_path(&f.original_path);
         if let Some(rec) = catalog_files.values().find(|r| {
-            r.size == f.byte_len && display_path(&r.path) == want
+            r.size == f.byte_len && crate::model::same_path(&display_path(&r.path), &want)
         }) {
             if seen.insert(rec.path.clone()) {
                 matched.push((rec.clone(), f.sha256.to_ascii_lowercase()));
@@ -2124,6 +2136,135 @@ mod phase2b_tests {
         // Stage switch resets ETA immediately
         let (_e2, _s2, eta_reset, _) = tracker.update("verifying", 0, 1000 * 1024 * 1024);
         assert!(eta_reset.is_none());
+
+        // Rapid sub-80ms callbacks must not underestimate EMA speed (regression for M-2)
+        let mut fast = ProgressTracker::new();
+        let total_b: u64 = 2 * 1024 * 1024 * 1024;
+        fast.last_stage = "importing".into();
+        // 20 ticks of 10ms = 200ms elapsed; 20 * 5 MiB = 100 MiB -> true speed = 500 MiB/s
+        fast.stage_start = Instant::now() - Duration::from_millis(200);
+        for step in 1..=20u64 {
+            let done = step * 5 * 1024 * 1024;
+            if step % 10 == 0 {
+                // Force dt = 100ms since last_sample (10 ticks * 10ms)
+                fast.last_sample = Instant::now() - Duration::from_millis(100);
+            } else {
+                fast.last_sample = Instant::now() - Duration::from_millis(10);
+            }
+            let (_el, speed, _eta, _st) = fast.update("importing", done, total_b);
+            if step == 20 {
+                let ema = fast.ema_bps.expect("EMA should be populated");
+                assert!(
+                    ema >= 450.0 * 1024.0 * 1024.0,
+                    "Expected EMA near 500 MiB/s, got {:.1} MiB/s",
+                    ema / (1024.0 * 1024.0)
+                );
+                assert!(
+                    speed >= 450 * 1024 * 1024,
+                    "Expected blended speed near 500 MiB/s, got {} MiB/s",
+                    speed / (1024 * 1024)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn archive_and_restore_reject_concurrent_quantize_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root_dir = tmp.path().join("library");
+        let store_dir = tmp.path().join("store");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let model_file = root_dir.join("tiny.gguf");
+        std::fs::write(&model_file, b"GGUF12345678").unwrap();
+
+        let lib = Library::open(data_dir).unwrap();
+        lib.add_roots(vec![root_dir.clone()]).unwrap();
+        lib.scan_now().unwrap();
+        lib.edit(|cat| {
+            cat.archive_store = Some(display_path(&store_dir.to_string_lossy()));
+            Ok(())
+        })
+        .unwrap();
+
+        // Simulate an active quantization job
+        lib.quant.lock().unwrap().job = Some(crate::quantize::QuantJobStatus {
+            state: "running".into(),
+            stage: "quantizing".into(),
+            model_title: "Tiny".into(),
+            recipe_name: "Q4_K_M".into(),
+            tensors_done: 0,
+            tensors_total: 10,
+            percent: 10.0,
+            elapsed_secs: 1,
+            eta_secs: Some(9),
+            bytes_written: 0,
+            source_bytes: 12,
+            source_precision: Some("BF16".into()),
+            output_path: None,
+            message: None,
+            error: None,
+        });
+
+        let files: Vec<String> = lib
+            .inner
+            .lock()
+            .unwrap()
+            .catalog
+            .files
+            .keys()
+            .cloned()
+            .collect();
+        let arch_err = start_archive(
+            &lib,
+            vec![ArchiveModelRequest {
+                id: "tiny".into(),
+                title: "Tiny".into(),
+                files,
+            }],
+            "fast".into(),
+        )
+        .unwrap_err();
+        assert!(arch_err.to_ascii_lowercase().contains("quantization"));
+
+        let restore_err =
+            start_restore(&lib, "tiny".into(), tmp.path().join("out"), false).unwrap_err();
+        assert!(restore_err.to_ascii_lowercase().contains("quantization"));
+    }
+
+    #[test]
+    fn dedicated_archive_drive_space_and_budget_error_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let store_dir = tmp.path().join("dedicated-archive");
+        std::fs::create_dir_all(&store_dir).unwrap();
+
+        let lib = Library::open(data_dir).unwrap();
+        lib.edit(|cat| {
+            cat.archive_store = Some(display_path(&store_dir.to_string_lossy()));
+            Ok(())
+        })
+        .unwrap();
+        lib.scan_now().unwrap();
+        let view = lib.view(0).unwrap();
+        let json = serde_json::to_value(&view).unwrap();
+        let key = crate::model::drive_key(&store_dir.to_string_lossy());
+        assert!(
+            json["drives"].get(&key).is_some(),
+            "Expected drive space for dedicated archive store key {key}"
+        );
+
+        // Regression for L-3: Directory::entries budget overflow must use ErrorKind::Other
+        let crowded = tmp.path().join("crowded");
+        std::fs::create_dir_all(&crowded).unwrap();
+        for i in 0..5 {
+            std::fs::write(crowded.join(format!("f{i}.txt")), b"x").unwrap();
+        }
+        let dir = secure_fs::Directory::open(&crowded).unwrap();
+        let err = dir.entries(2).err().expect("expected budget error");
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(err.to_string().contains("budget"));
     }
 }
 

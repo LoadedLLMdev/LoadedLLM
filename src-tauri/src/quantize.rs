@@ -1186,7 +1186,7 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
 
     let cancel = Arc::new(AtomicBool::new(false));
     {
-        crate::archive::ensure_no_archive_job(library)?;
+        let _start = crate::archive::reserve_job_start(library)?;
         let mut st = library.quant.lock().unwrap();
         if st.job.as_ref().is_some_and(|j| j.state == "running") {
             return Err("A quantization job is already running.".into());
@@ -1238,6 +1238,7 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
             let mut st = lib.quant.lock().unwrap();
             if let Some(j) = st.job.as_mut() {
                 j.state = if cancelled { "cancelled" } else { "failed" }.into();
+                j.eta_secs = None;
                 j.error = Some(msg);
             }
             st.cancel = None;
@@ -1607,11 +1608,21 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
                 drop(_temp_guard);
                 lib.request_scan(true);
 
+                let final_bytes = fs::metadata(&final_out).map(|m| m.len()).unwrap_or(0);
+                let final_elapsed = quant_started.elapsed().as_secs();
                 let mut state = lib.quant.lock().unwrap();
                 if let Some(j) = state.job.as_mut() {
                     j.state = "done".into();
                     j.stage = "done".into();
                     j.percent = 100.0;
+                    if j.tensors_total > 0 {
+                        j.tensors_done = j.tensors_total;
+                    }
+                    if final_bytes > 0 {
+                        j.bytes_written = final_bytes;
+                    }
+                    j.elapsed_secs = final_elapsed;
+                    j.eta_secs = None;
                     j.output_path = Some(final_out.to_string_lossy().into_owned());
                     j.message = Some(format!(
                         "Created {} • {}",

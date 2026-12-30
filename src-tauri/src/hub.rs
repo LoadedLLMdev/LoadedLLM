@@ -393,6 +393,23 @@ fn truncate(text: &str, limit: usize) -> String {
     result
 }
 
+// Preserve the full model card whenever it fits after serde_json escaping.
+fn stored_readme(text: &str) -> String {
+    let mut remaining = metadata::TEXT_LIMIT as usize;
+    for (offset, ch) in text.char_indices() {
+        let bytes = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if bytes > remaining {
+            return text[..offset].to_owned();
+        }
+        remaining -= bytes;
+    }
+    text.to_owned()
+}
+
 fn section(readme: &str, headings: &[&str]) -> Option<String> {
     let lines: Vec<_> = readme.lines().collect();
     for (index, line) in lines.iter().enumerate() {
@@ -484,6 +501,27 @@ fn corrects_cached_qwen_card_without_trusting_the_adapter_total() {
     assert_eq!(card.facts.parameters, Some(35_000_000_000));
     assert_eq!(card.facts.inputs.as_deref(), Some("Text, images"));
     assert_eq!(card.facts.outputs.as_deref(), Some("Text"));
+}
+
+#[cfg(test)]
+#[test]
+fn large_readme_with_escapes_truncates_safely_for_catalog_encoding() {
+    // 250 KiB raw README full of newlines and quotes (expands past 256 KiB if un-truncated)
+    let big_readme = "line \"quoted\" \\\n".repeat(16_000);
+    assert!(big_readme.len() > 200 * 1024);
+    let stored = stored_readme(&big_readme);
+    assert!(stored.len() < big_readme.len());
+    let card = Card {
+        id: "Owner/BigReadme".into(),
+        readme: stored,
+        ..Card::default()
+    };
+    assert!(metadata::encode(&card, metadata::CATALOG_LIMIT).is_ok());
+
+    let plain = "a".repeat(metadata::TEXT_LIMIT as usize - 1);
+    assert_eq!(stored_readme(&format!("{plain}🚀")), plain);
+    let controls = stored_readme(&"\0".repeat(50_000));
+    assert!(serde_json::to_vec(&controls).unwrap().len() <= metadata::TEXT_LIMIT as usize + 2);
 }
 
 fn card(client: &Client, repo: &str, value: &Value, permitted: &impl Fn() -> bool) -> Card {
@@ -598,7 +636,7 @@ fn card(client: &Client, repo: &str, value: &Value, permitted: &impl Fn() -> boo
         id,
         revision,
         facts,
-        readme: readme.to_owned(),
+        readme: stored_readme(readme),
         related,
     };
     correct_repository_facts(&mut card);

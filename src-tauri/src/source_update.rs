@@ -251,6 +251,49 @@ pub(crate) fn choose_backup_path(parent: &Path, name: &std::ffi::OsStr, version:
     Err("Too many previous update backups exist in the application folder.".into())
 }
 
+// Only recognize the fixed layout of a LoadedLLM macOS bundle. Leave backups
+// containing links, user files or an unfamiliar bundle layout alone.
+fn is_bundle_backup(path: &Path) -> bool {
+    fn known_entries(dir: &Path, dirs: &[&str], files: &[&str]) -> bool {
+        let Ok(mut entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        entries.all(|entry| {
+            let Ok(entry) = entry else { return false };
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                return false;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return false;
+            };
+            !crate::model::is_reparse(&meta)
+                && ((meta.is_file() && files.contains(&name))
+                    || (meta.is_dir() && dirs.contains(&name)))
+        })
+    }
+    let contents = path.join("Contents");
+    known_entries(path, &["Contents"], &[])
+        && known_entries(
+            &contents,
+            &["MacOS", "Resources", "_CodeSignature"],
+            &["Info.plist", "PkgInfo"],
+        )
+        && known_entries(&contents.join("MacOS"), &[], &["loadedllm"])
+        && contents.join("MacOS/loadedllm").is_file()
+        && fs::read_to_string(contents.join("Info.plist"))
+            .is_ok_and(|plist| plist.contains("<string>app.loadedllm.library</string>"))
+        && [
+            ("Resources", "icon.icns"),
+            ("_CodeSignature", "CodeResources"),
+        ]
+        .iter()
+        .all(|(folder, file)| {
+            let dir = contents.join(folder);
+            matches!(dir.try_exists(), Ok(false)) || known_entries(&dir, &[], &[file])
+        })
+}
+
 /// Best-effort post-startup cleanup of older `.previous-*` backups, ALWAYS keeping at least
 /// the single most recent backup as a known-good rollback copy and refusing symlinks.
 pub(crate) fn cleanup_old_backups_in(dir: &Path, exe_name: &str) -> usize {
@@ -276,8 +319,20 @@ pub(crate) fn cleanup_old_backups_in(dir: &Path, exe_name: &str) -> usize {
         if meta.file_type().is_symlink() || crate::model::is_reparse(&meta) {
             continue;
         }
-        // Never recursively remove a directory merely because its name has a backup prefix.
-        if !meta.is_file() || !exe_name.to_ascii_lowercase().ends_with(".exe") {
+        // Never recursively remove an unrelated directory merely because its name has a backup prefix.
+        let valid_backup = if exe_name.ends_with(".app") {
+            meta.is_dir() && is_bundle_backup(&path)
+        } else if exe_name.to_ascii_lowercase().ends_with(".exe") {
+            meta.is_file()
+        } else {
+            let mut magic = [0; 4];
+            meta.is_file()
+                && fs::File::open(&path)
+                    .and_then(|mut f| f.read_exact(&mut magic))
+                    .is_ok()
+                && magic == *b"\x7fELF"
+        };
+        if !valid_backup {
             continue;
         }
         let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
@@ -291,7 +346,7 @@ pub(crate) fn cleanup_old_backups_in(dir: &Path, exe_name: &str) -> usize {
     let mut removed = 0usize;
     for (_, path, is_dir) in backups.into_iter().skip(1) {
         let ok = if is_dir {
-            fs::remove_dir_all(&path).is_ok()
+            is_bundle_backup(&path) && fs::remove_dir_all(&path).is_ok()
         } else {
             fs::remove_file(&path).is_ok()
         };
@@ -511,6 +566,43 @@ mod tests {
         // 3. Running cleanup again with only 1 backup MUST remove 0 files
         assert_eq!(cleanup_old_backups_in(t.path(), "loadedllm.exe"), 0);
         assert!(b3.is_file());
+    }
+
+    #[test]
+    fn prune_only_recognized_linux_and_mac_backups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = dir.join("loadedllm.previous-0.9.0");
+        let new = dir.join("loadedllm.previous-1.0.0");
+        let unrelated = dir.join("loadedllm.previous-0.8.0");
+        fs::write(&unrelated, b"personal").unwrap();
+        fs::write(&old, b"\x7fELFold").unwrap();
+        fs::write(&new, b"\x7fELFnew").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        assert_eq!(cleanup_old_backups_in(dir, "loadedllm"), 1);
+        assert!(!old.exists() && new.is_file() && unrelated.is_file());
+
+        let first = dir.join("LoadedLLM.app.previous-0.9.0");
+        let second = dir.join("LoadedLLM.app.previous-1.0.0");
+        let decoy = dir.join("LoadedLLM.app.previous-0.8.0");
+        for bundle in [&first, &second, &decoy] {
+            fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+            fs::write(bundle.join("Contents/MacOS/loadedllm"), b"app").unwrap();
+            fs::write(
+                bundle.join("Contents/Info.plist"),
+                b"<string>app.loadedllm.library</string>",
+            )
+            .unwrap();
+        }
+        fs::write(decoy.join("personal.txt"), b"keep").unwrap();
+        assert_eq!(cleanup_old_backups_in(dir, "LoadedLLM.app"), 1);
+        assert!(decoy.join("personal.txt").is_file());
+        assert!(first.exists() ^ second.exists());
     }
 
     #[test]

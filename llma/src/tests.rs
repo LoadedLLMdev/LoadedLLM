@@ -1556,3 +1556,84 @@ fn pack_index_capacity_warning_and_refusal_preserve_store_readability() {
     assert_eq!(store.summary().unwrap().model_count, 1);
     store.verify_model("cap-1", None, |_, _| {}).unwrap();
 }
+
+#[test]
+fn imported_cold_archive_indexes_sketches_for_delta_and_export_counts_loose_blobs() {
+    let tmp = TempDir::new("import-sketch");
+    let store1_dir = tmp.0.join("store1");
+    let store2_dir = tmp.0.join("store2");
+    let store1 = PackStore::open(&store1_dir).unwrap();
+    let store2 = PackStore::open(&store2_dir).unwrap();
+
+    let base_w = realistic_bf16(65_536, 9101);
+    let ablit_w = perturb_bf16(&base_w, 9102);
+    let base_p = tmp.0.join("base.safetensors");
+    let ablit_p = tmp.0.join("ablit.safetensors");
+    write_safetensors(
+        &base_p,
+        &[("model.layers.0.mlp.down_proj.weight", "BF16", &base_w)],
+    );
+    write_safetensors(
+        &ablit_p,
+        &[("model.layers.0.mlp.down_proj.weight", "BF16", &ablit_w)],
+    );
+
+    // Archive base into store1, export .llma, and import into fresh store2
+    let in_base = collect_input_from_path(&base_p, Some("base-import"), Some("Base")).unwrap();
+    store1
+        .archive_model(&in_base, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    // Convert this disposable pack to the legacy loose layout. An ordinary
+    // packed fixture would pass even if export ignored every loose blob.
+    let index_path = store1_dir.join("pack_index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    let mut expected_total = 0;
+    let blobs = index["blobs"].as_object_mut().unwrap();
+    for (id, loc) in blobs.iter() {
+        let pack = fs::read(store1_dir.join("packs").join(loc["pack"].as_str().unwrap())).unwrap();
+        let start = loc["offset"].as_u64().unwrap() as usize;
+        let len = loc["len"].as_u64().unwrap() as usize;
+        let folder = store1_dir.join("blobs").join(&id[..2]);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("{id}.llmc")), &pack[start..start + len]).unwrap();
+        expected_total += len as u64;
+    }
+    blobs.clear();
+    fs::write(index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+    let export_path = tmp.0.join("base.llma");
+    let mut saw_total = 0u64;
+    store1
+        .export_cold_archive_with_progress(
+            "base-import",
+            &export_path,
+            None,
+            |_stage, _done, total| {
+                saw_total = saw_total.max(total);
+            },
+        )
+        .unwrap();
+    assert!(
+        saw_total > 0,
+        "Export progress must report non-zero total_bytes"
+    );
+
+    assert_eq!(saw_total, expected_total);
+    store2.import_cold_archive(&export_path).unwrap();
+    assert!(
+        store2_dir.join("sketch_index.json").is_file(),
+        "Cold import must populate sketch_index.json"
+    );
+
+    // Archiving abliterated variant into store2 MUST now find the imported base and produce delta chunks!
+    let in_ablit =
+        collect_input_from_path(&ablit_p, Some("ablit-after-import"), Some("Ablit")).unwrap();
+    let stats = store2
+        .archive_model(&in_ablit, CompressionMode::Fast, None, |_| {})
+        .unwrap();
+    assert!(
+        stats.delta_chunks > 0,
+        "Expected delta compression against imported base model, got 0 delta chunks"
+    );
+    assert!(stats.base_models.contains(&"base-import".to_string()));
+}

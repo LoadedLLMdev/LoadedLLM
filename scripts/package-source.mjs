@@ -22,7 +22,7 @@ assert.equal(json('package-lock.json').version, version);
 for (const path of ['llma/Cargo.toml','llma/Cargo.lock','src-tauri/Cargo.lock']) {
   assert.ok(git('show','HEAD:'+path).replaceAll('\r','').includes('name = "llma"\nversion = "'+version+'"'), path);
 }
-const images = ['archives','compression','discover','model-details','quantization'];
+const images = ['archives','compression','discover','model-library','model-details','quantization'];
 const logos = ['bonsai','chatglm','claude','cohere','deepseek','flux','gemini','gemma','hunyuan',
   'kimi','liquid','meta','minimax','mistral','openai','qwen','stability','thinkingmachines','unsloth'];
 const files = [...images.map(name => 'docs/images/'+name+'.png'),

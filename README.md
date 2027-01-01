@@ -28,7 +28,7 @@ A free, open-source desktop app for lossless compression, offline quantization, 
 - **Offline quantization** lets you create a Q4 copy today and a different quant later from the same BF16 weights, without downloading them again.
 - **Model management** brings models from multiple drives into one library, where you can also find and download models from Hugging Face.
 
-[LoadedLLM library showing local models, quantizations and file sizes](https://github.com/LoadedLLMdev/LoadedLLM/blob/604955f32f011501646597dcc3f401fd1a7c86bb/docs/images/library.png)
+![LoadedLLM library showing local models, quantizations and file sizes](docs/images/model-library.png)
 
 <a id="agent-prompt"></a>
 <a id="build-from-source"></a>
@@ -146,6 +146,6 @@ See [development and testing](DEVELOPMENT.md) for build checks, benchmarks and r
 
 LoadedLLM is available under the [MIT license](LICENSE).
 
-Model cards identify publishers and model families using [Lobe Icons](https://github.com/lobehub/lobe-icons) under its [MIT license](src/assets/logos/LOBE-LICENSE.txt), the current [Google G](https://about.google/brand-resource-center/brand-elements/) and profile images from [Prism ML](https://huggingface.co/prism-ml) and [Thinking Machines Lab](https://huggingface.co/thinkingmachines). The library screenshot links to an earlier interface. All marks belong to their respective owners. No endorsement is implied.
+Model cards identify publishers and model families using [Lobe Icons](https://github.com/lobehub/lobe-icons) under its [MIT license](src/assets/logos/LOBE-LICENSE.txt), the current [Google G](https://about.google/brand-resource-center/brand-elements/) and profile images from [Prism ML](https://huggingface.co/prism-ml) and [Thinking Machines Lab](https://huggingface.co/thinkingmachines). All marks belong to their respective owners. No endorsement is implied.
 
 See [third-party licenses and notices](THIRD_PARTY_LICENSES.md) or open **Settings → Licenses and notices** in a native build. Keep the project license and notices with redistributed copies.

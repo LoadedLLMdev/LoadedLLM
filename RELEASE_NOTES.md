@@ -22,6 +22,6 @@ LoadedLLM brings local GGUF, SafeTensors and ONNX files into one searchable libr
 
 Download **LoadedLLM-v1.0.0-source.zip** and **SHA256SUMS.txt** from the release assets. Verify the ZIP checksum, extract it to a fresh folder and follow the included README. Run `node scripts/build-source.mjs` with the listed prerequisites installed. The automatic GitHub archives are unsuitable for the in-app updater.
 
-Existing public source builds can use **Settings → App updates → Build & Restart** once the signed update is available. Keep the build tools installed. Legacy installer users need a one-time source installation. Private beta updates remain separate.
+This refreshed v1.0.0 source includes fixes for shared companion file deletion, archived quantization metadata, download recovery and local builds. If you installed an earlier v1.0.0, rebuild from the refreshed source to receive these fixes. The updater only offers newer versions. Keep the build tools installed for future signed updates.
 
 Keep existing archive stores intact. Model files, archive data and credentials are outside the release package. See THIRD_PARTY_LICENSES.md for dependency and artwork notices.

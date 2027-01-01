@@ -39,7 +39,11 @@ jobs:
           writeFileSync('source-commit',commit,{flag:'wx'});
           console.log('Verified',commit,expected);
           JS
-          unzip -q source.zip
+          if [ "$RUNNER_OS" = Windows ]; then
+            powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath source.zip -DestinationPath . -ErrorAction Stop'
+          else
+            unzip -q source.zip
+          fi
           mv "LoadedLLM-$(cat source-commit)" source
       - if: runner.os == 'Linux'
         run: |
@@ -65,7 +69,7 @@ jobs:
           $dir = New-Item -ItemType Directory -Path "$env:LOCALAPPDATA\Programs\LoadedLLM"
           $exe = Join-Path $dir.FullName 'LoadedLLM.exe'
           [IO.File]::Copy((Resolve-Path 'source\src-tauri\target\release\loadedllm.exe').Path,$exe,$false)
-          $shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'LoadedLLM.lnk'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory','Create')) 'LoadedLLM.lnk'
           $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
           $link.TargetPath = $exe
           $link.WorkingDirectory = $dir.FullName

@@ -714,15 +714,11 @@ async fn archive_restore(
     let library = Arc::clone(state.inner());
     background(move || {
         let dest = if let Some(explicit) = dest_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let path = PathBuf::from(explicit);
-            secure_fs::Directory::create_tree(&path).map_err(|e| e.to_string())?;
-            path
+            PathBuf::from(explicit)
         } else {
             let plan = archive::plan_restore(&library, &model_id, None)?;
             if plan.original_in_library && plan.original_conflicts.is_empty() && !plan.original_dir.is_empty() {
-                let original = PathBuf::from(&plan.original_dir);
-                secure_fs::Directory::create_tree(&original).map_err(|e| e.to_string())?;
-                original
+                PathBuf::from(&plan.original_dir)
             } else {
                 let picked = window
                     .dialog()
@@ -734,9 +730,7 @@ async fn archive_restore(
                     return Ok(false);
                 };
                 let resolved_plan = archive::plan_restore(&library, &model_id, Some(&path))?;
-                let effective = PathBuf::from(&resolved_plan.effective_dir);
-                secure_fs::Directory::create_tree(&effective).map_err(|e| e.to_string())?;
-                effective
+                PathBuf::from(&resolved_plan.effective_dir)
             }
         };
         archive::start_restore(&library, model_id, dest, false)?;
@@ -806,18 +800,34 @@ async fn archive_delete_originals(
 ) -> Result<bool, String> {
     let library = Arc::clone(state.inner());
     background(move || {
-        let (title, records) = archive::find_existing_originals(&library, &model_id)?;
+        let (title, records, kept_shared) = archive::find_existing_originals(&library, &model_id)?;
         if records.is_empty() {
-            return Err("No original model files remain in your library folders for this archive.".into());
+            return Err(if kept_shared > 0 {
+                format!(
+                    "The remaining {} companion file(s) for '{}' are shared with other local models and were kept on disk.",
+                    kept_shared, title
+                )
+            } else {
+                "No original model files remain in your library folders for this archive.".into()
+            });
         }
         let total: u64 = records.iter().map(|(r, _)| r.size).sum();
+        let shared_note = if kept_shared > 0 {
+            format!(
+                "\n\n{} shared companion file(s) used by other local models will be kept on disk.",
+                kept_shared
+            )
+        } else {
+            String::new()
+        };
         let confirmed = window
             .dialog()
             .message(format!(
-                "Permanently delete {} original file(s) for '{}' to reclaim {:.2} GB?\n\nLoadedLLM will verify the archive and re-check every original file's SHA-256 before deleting. Your lossless archive stays safely in the pack store and can be restored anytime.",
+                "Permanently delete {} original file(s) for '{}' to reclaim {:.2} GB?\n\nLoadedLLM will verify the archive and re-check every original file's SHA-256 before deleting. Your lossless archive stays safely in the pack store and can be restored anytime.{}",
                 records.len(),
                 title,
-                total as f64 / (1024.0 * 1024.0 * 1024.0)
+                total as f64 / (1024.0 * 1024.0 * 1024.0),
+                shared_note
             ))
             .parent(&window)
             .title("Reclaim space — delete original files")

@@ -152,3 +152,19 @@ test('Platform volume labels, duration formatting, and humanized errors', () => 
   assert.match(perm.summary, /Permission denied/);
   assert.ok(perm.detail);
 });
+
+test('Download classifier recognizes NVFP4, FP16, and FP32 variants', () => {
+  const res = classifyRepoFiles([
+    { name: 'Nemotron-Mini-4B-NVFP4.gguf', size: 2_500_000_000 },
+    { name: 'Nemotron-Mini-4B-FP16.gguf', size: 8_000_000_000 },
+    { name: 'Nemotron-Mini-4B-FP32.gguf', size: 16_000_000_000 },
+  ]);
+  const nv = res.options.find(o => o.files[0].name.includes('NVFP4'));
+  const fp16 = res.options.find(o => o.files[0].name.includes('FP16'));
+  const fp32 = res.options.find(o => o.files[0].name.includes('FP32'));
+  assert.equal(nv?.quant, 'NVFP4');
+  assert.equal(nv?.tier, 'small');
+  assert.equal(fp16?.quant, 'FP16');
+  assert.equal(fp16?.tier, 'master');
+  assert.equal(fp32?.quant, 'FP32');
+});

@@ -28,7 +28,7 @@ export interface ClassifiedRepo {
 }
 
 const SHARD_RE = /[-_.](\d{1,5})-of-(\d{1,5})(?=\.[^.]+$)/i;
-const QUANT_RE = /(?:^|[-_./\\])((?:UD-)?(?:IQ[1-4]_[A-Z]+|Q[2-8]_K(?:_[A-Z]+)?|Q[458]_[01]|TQ[12]_0|MXFP4(?:_MOE)?|BF16|F16|F32))(?=$|[-_./\\])/i;
+const QUANT_RE = /(?:^|[-_./\\])((?:UD-)?(?:IQ[1-4]_[A-Z]+|Q[2-8]_K(?:_[A-Z]+)?|Q[458]_[01]|TQ[12]_0|NVFP4|MXFP4(?:_MOE)?|BF16|FP?16|FP?32))(?=$|[-_./\\])/i;
 
 function basename(name: string) {
   return name.split(/[\\/]/).at(-1) || name;
@@ -87,16 +87,17 @@ function quantTierAndLabel(quant: string): {
   if (q === 'UD-Q4_K_M') return { tier: 'recommended', label: `Balanced (${q})`, subtitle: 'Unsloth Dynamic 4-bit — great everyday quality', badge: 'Recommended', rank: 2 };
   if (q === 'Q4_K_M') return { tier: 'recommended', label: `Balanced (${q})`, subtitle: 'Standard 4-bit — good size vs. quality', badge: 'Recommended', rank: 3 };
   if (q === 'BF16') return { tier: 'master', label: `Full quality master (${q})`, subtitle: 'Full precision · Archive or quantize offline', badge: 'Master', rank: 4 };
-  if (q === 'F16') return { tier: 'master', label: `Full quality master (${q})`, subtitle: 'Full 16-bit precision', badge: 'Master', rank: 5 };
+  if (q === 'F16' || q === 'FP16') return { tier: 'master', label: `Full quality master (${q})`, subtitle: 'Full 16-bit precision', badge: 'Master', rank: 5 };
   if (q === 'UD-Q6_K_XL' || q === 'Q6_K') return { tier: 'high', label: `High quality (${q})`, subtitle: 'Near-lossless 6-bit', rank: 10 };
   if (q === 'UD-Q8_K_XL' || q === 'Q8_0') return { tier: 'high', label: `Very high quality (${q})`, subtitle: '8-bit — virtually indistinguishable from full precision', rank: 11 };
   if (q === 'UD-Q5_K_XL' || q === 'Q5_K_M') return { tier: 'high', label: `Higher quality (${q})`, subtitle: '5-bit — sharper than Q4, smaller than Q6', rank: 12 };
   if (q === 'UD-Q3_K_XL' || q === 'Q3_K_M') return { tier: 'small', label: `Compact (${q})`, subtitle: '3-bit — fits in less VRAM/RAM', rank: 20 };
   if (q === 'UD-IQ4_XS' || q === 'IQ4_XS' || q === 'IQ4_NL') return { tier: 'small', label: `Compact 4-bit (${q})`, subtitle: 'Lighter 4-bit quantization', rank: 21 };
+  if (q === 'NVFP4' || q === 'MXFP4' || q === 'MXFP4_MOE') return { tier: 'small', label: `Compact 4-bit (${q})`, subtitle: '4-bit microscaling quantization', rank: 22 };
   if (q === 'UD-Q2_K_XL' || q === 'UD-IQ2_M' || q === 'UD-IQ3_XXS' || q.startsWith('IQ2') || q.startsWith('IQ1') || q.startsWith('Q2_')) {
     return { tier: 'small', label: `Ultra-compact (${q})`, subtitle: 'Smallest footprint (noticeable quality tradeoff)', rank: 30 };
   }
-  if (q === 'F32') return { tier: 'other', label: `Full 32-bit (${q})`, subtitle: 'Uncompressed 32-bit weights', rank: 50 };
+  if (q === 'F32' || q === 'FP32') return { tier: 'other', label: `Full 32-bit (${q})`, subtitle: 'Uncompressed 32-bit weights', rank: 50 };
   return { tier: 'other', label: q, subtitle: 'Quantized GGUF variant', rank: 40 };
 }
 

@@ -367,6 +367,8 @@ pub struct ArchiveInput {
     pub model_id: String,
     pub title: String,
     pub source_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_repo: Option<String>,
     /// Pairs of `(absolute_path, relative_path_inside_model)`.
     pub files: Vec<(PathBuf, String)>,
 }
@@ -417,6 +419,8 @@ pub struct ArchivedModelInfo {
     pub title: String,
     pub created_utc: u64,
     pub source_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_repo: Option<String>,
     pub mode: CompressionMode,
     pub original_bytes: u64,
     pub referenced_physical_bytes: u64,
@@ -1324,6 +1328,7 @@ impl PackStore {
                 title: m.title,
                 created_utc: m.created_utc,
                 source_root: m.source_root,
+                source_repo: m.source_repo,
                 mode: m.mode,
                 original_bytes: m.original_bytes,
                 referenced_physical_bytes: referenced_physical,
@@ -2730,6 +2735,7 @@ impl PackStore {
             title: effective_title.clone(),
             created_utc: now_utc(),
             source_root: input.source_root.clone(),
+            source_repo: input.source_repo.clone(),
             mode,
             original_bytes: total_bytes,
             stored_bytes_at_archive: new_physical_bytes,
@@ -3617,6 +3623,19 @@ impl PackStore {
 
         // Strip untrusted origin paths from external archives and clear verified flag until re-verified
         manifest.source_root.clear();
+        manifest.source_repo = manifest.source_repo.take().filter(|repo| {
+            let mut parts = repo.split('/');
+            matches!((parts.next(), parts.next(), parts.next()), (Some(owner), Some(name), None)
+                if !owner.is_empty() && owner.len() <= 96
+                    && !name.is_empty() && name.len() <= 96
+                    && [owner, name].iter().all(|p| {
+                        !p.starts_with(['.', '-'])
+                            && !p.ends_with(['.', '-'])
+                            && !p.contains("..")
+                            && !p.contains("--")
+                            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    }))
+        });
         manifest.verified_sha256 = false;
         for file_entry in &mut manifest.files {
             file_entry.original_path.clear();
@@ -3842,6 +3861,7 @@ pub fn collect_input_from_path(
         model_id: clean_id,
         title: clean_title,
         source_root,
+        source_repo: None,
         files,
     })
 }

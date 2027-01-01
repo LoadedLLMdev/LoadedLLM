@@ -314,9 +314,10 @@ fn packstore_base_abliterated_dedup_delta_safe_delete_and_cold_export() {
     );
 
     let in_base = collect_input_from_path(&base_path, Some("base-model"), Some("Base")).unwrap();
-    let in_ablit =
+    let mut in_ablit =
         collect_input_from_path(&ablit_path, Some("ablit-model"), Some("Abliterated")).unwrap();
 
+    in_ablit.source_repo = Some("owner/fixture".into());
     // Fast estimate should recognize the batch relationship
     let est = store
         .estimate_models(&[in_base.clone(), in_ablit.clone()], CompressionMode::Balanced)
@@ -391,6 +392,10 @@ fn packstore_base_abliterated_dedup_delta_safe_delete_and_cold_export() {
 
     // Re-import the cold .llma archive into the empty store -> should restore bit-exact!
     store.import_cold_archive(&cold_path).unwrap();
+    let imported = store.load_manifest("ablit-model").unwrap();
+    assert_eq!(imported.source_repo.as_deref(), Some("owner/fixture"));
+    assert!(imported.source_root.is_empty());
+    assert!(imported.files.iter().all(|f| f.original_path.is_empty()));
     let restore_dir2 = tmp.0.join("restored2");
     store
         .restore_model("ablit-model", &restore_dir2, false, None, |_| {})
@@ -1636,4 +1641,26 @@ fn imported_cold_archive_indexes_sketches_for_delta_and_export_counts_loose_blob
         "Expected delta compression against imported base model, got 0 delta chunks"
     );
     assert!(stats.base_models.contains(&"base-import".to_string()));
+}
+
+#[test]
+fn deep_model_recipe_splits_long_layer_override_patterns_within_validation_limit() {
+    use crate::recipe::{build_recipe_from_tensors, save_recipe};
+    let tmp = TempDir::new("deep-recipe");
+    let mut tensors = Vec::new();
+    for layer in 0..400u32 {
+        // 220 layers Q4_K (majority), 180 layers Q6_K (minority -> >600 chars if unsplit)
+        let gtype = if layer < 180 { 14 } else { 12 };
+        tensors.push((format!("blk.{layer}.ffn_down_exps.weight"), gtype));
+    }
+    let recipe = build_recipe_from_tensors("UD-Q4_K_XL", Some("unsloth/Deep-Model".into()), &tensors, None);
+    recipe.validate().expect("split recipe must pass validation");
+    assert!(
+        recipe.tensor_types.len() >= 3,
+        "expected long minority override to split into multiple rules"
+    );
+    for (pat, _) in &recipe.tensor_types {
+        assert!(pat.len() <= 512, "pattern exceeded limit: {}", pat.len());
+    }
+    save_recipe(&tmp.0, "deep-model", &recipe).expect("save_recipe must succeed");
 }

@@ -356,18 +356,36 @@ pub fn build_recipe_from_tensors(
             entries.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
 
             // Emit explicit overrides FIRST (llama-quantize evaluates --tensor-type in order, first match wins!)
+            // Split long layer-list patterns so every rule stays safely under MAX_TENSOR_PATTERN_LEN.
+            let prefix_len = r"^blk\.(?:".len();
+            let suffix_len = format!(r")\.{escaped_tail}$").len();
+            let max_alt_len = MAX_TENSOR_PATTERN_LEN
+                .saturating_sub(prefix_len + suffix_len + 16)
+                .max(32);
             for (cli_type, mut layers) in entries.iter().skip(1).cloned() {
                 layers.sort_unstable();
                 layers.dedup();
-                let layer_alt = layers
-                    .iter()
-                    .map(|l| l.to_string())
-                    .collect::<Vec<_>>()
-                    .join("|");
-                rules.push((
-                    format!(r"^blk\.(?:{layer_alt})\.{escaped_tail}$"),
-                    cli_type.to_owned(),
-                ));
+                let mut chunk = String::new();
+                for l in layers {
+                    let s = l.to_string();
+                    if !chunk.is_empty() && chunk.len() + 1 + s.len() > max_alt_len {
+                        rules.push((
+                            format!(r"^blk\.(?:{chunk})\.{escaped_tail}$"),
+                            cli_type.to_owned(),
+                        ));
+                        chunk.clear();
+                    }
+                    if !chunk.is_empty() {
+                        chunk.push('|');
+                    }
+                    chunk.push_str(&s);
+                }
+                if !chunk.is_empty() {
+                    rules.push((
+                        format!(r"^blk\.(?:{chunk})\.{escaped_tail}$"),
+                        cli_type.to_owned(),
+                    ));
+                }
             }
             // Majority type catches remaining layers of this suffix
             let (maj_type, _) = &entries[0];

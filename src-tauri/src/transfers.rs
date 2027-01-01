@@ -519,9 +519,26 @@ pub fn enqueue(
                 card.revision, file.name
             );
             let id = format!("{:x}", Sha256::digest(key));
-            if cat.downloads.contains_key(&id) || entries.iter().any(|job: &Download| job.id == id)
-            {
+            if entries.iter().any(|job: &Download| job.id == id) {
                 continue;
+            }
+            if let Some(existing) = cat.downloads.get(&id) {
+                if existing.state != "complete" {
+                    continue;
+                }
+                let still_on_disk = existing
+                    .local_path
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).is_file())
+                    || destination(existing, false)
+                        .and_then(|(dir, fname)| {
+                            dir.file(OsStr::new(fname), FileAccess::Read)
+                                .map_err(|e| e.to_string())
+                        })
+                        .is_ok();
+                if still_on_disk {
+                    continue;
+                }
             }
             entries.push(Download {
                 id,
@@ -2052,6 +2069,7 @@ mod tests {
             let store = llma::store::PackStore::open(tmp.0.join("store")).unwrap();
             let input = llma::store::ArchiveInput {
                 model_id: "tiny".into(), title: "tiny".into(), source_root: String::new(),
+                source_repo: None,
                 files: vec![(PathBuf::from(&path), name.into())],
             };
             let result = store.archive_model(&input, llma::format::CompressionMode::Balanced, None, |_| {}).unwrap();
@@ -2645,4 +2663,99 @@ fn removing_download_history_only_discards_verified_partial_files() {
     assert!(library.inner.lock().unwrap().catalog.downloads.is_empty());
     drop(locked);
     assert!(directory.path().join(partial).is_file());
+}
+
+#[test]
+fn redownload_requeues_completed_entry_when_file_deleted_from_disk() {
+    let temp = crate::verification::TestDirectory::new();
+    let library = Library::open(temp.0.join("profile")).unwrap();
+    let root_dir = temp.0.join("models");
+    fs::create_dir_all(&root_dir).unwrap();
+    let root = Directory::open(&root_dir).unwrap();
+    let root_id = root.id().unwrap();
+    let root_key = path_key(root.path());
+    let repo = "Owner/Model".to_owned();
+    let revision = "b".repeat(40);
+    let remote = RemoteFile {
+        name: "model-Q4_K_M.gguf".into(),
+        size: Some(64),
+        hash: Some("a".repeat(64)),
+        git_blob: None,
+    };
+    let key = format!("{root_key}\n{root_id:?}\n{repo}\n{revision}\n{}", remote.name);
+    let id = format!("{:x}", Sha256::digest(key));
+
+    // Occupy worker slots so enqueue never touches the network.
+    library
+        .workers
+        .lock()
+        .unwrap()
+        .extend(["busy-1".into(), "busy-2".into()]);
+
+    let local_file = root_dir
+        .join("Hugging Face")
+        .join("Owner")
+        .join("Model")
+        .join("model-Q4_K_M.gguf");
+    fs::create_dir_all(local_file.parent().unwrap()).unwrap();
+    fs::write(&local_file, b"existing model").unwrap();
+
+    library
+        .edit(|cat| {
+            cat.roots.push(crate::model::Root {
+                path: root_key.clone(),
+                issue: None,
+                skipped: 0,
+                identity: Some(root_id),
+            });
+            cat.cards.insert(
+                repo.clone(),
+                crate::model::Card {
+                    id: repo.clone(),
+                    revision: revision.clone(),
+                    related: vec![remote.clone()],
+                    ..Default::default()
+                },
+            );
+            cat.downloads.insert(
+                id.clone(),
+                Download {
+                    id: id.clone(),
+                    repo: repo.clone(),
+                    revision: revision.clone(),
+                    file: remote.clone(),
+                    root: root_key.clone(),
+                    root_id: Some(root_id),
+                    state: "complete".into(),
+                    local_path: Some(path_key(&local_file)),
+                    ..Download::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    // While file still exists on disk, re-queuing is a no-op.
+    assert_eq!(
+        enqueue(&library, repo.clone(), vec![remote.name.clone()], root_key.clone()).unwrap(),
+        0
+    );
+
+    // Once user deletes the model from disk, re-queuing replaces the stale completed entry.
+    fs::remove_file(&local_file).unwrap();
+    assert_eq!(
+        enqueue(&library, repo, vec![remote.name], root_key).unwrap(),
+        1
+    );
+    let state = library
+        .inner
+        .lock()
+        .unwrap()
+        .catalog
+        .downloads
+        .get(&id)
+        .unwrap()
+        .state
+        .clone();
+    assert_eq!(state, "queued");
 }

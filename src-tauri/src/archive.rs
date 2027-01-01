@@ -273,6 +273,8 @@ pub struct ArchiveModelRequest {
     pub id: String,
     pub title: String,
     pub files: Vec<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 pub(crate) const DISK_PREFLIGHT_RESERVE: u64 = 512 * 1024 * 1024;
@@ -402,11 +404,28 @@ fn build_inputs(library: &Library, requests: &[ArchiveModelRequest]) -> Result<V
         }
         files.sort_by(|a, b| a.1.cmp(&b.1));
 
+        let source_repo = req
+            .repo
+            .as_deref()
+            .and_then(|r| crate::model::valid_repo(r).ok())
+            .or_else(|| {
+                let inner = library.inner.lock().unwrap();
+                let cat = &inner.catalog;
+                records.iter().find_map(|rec| {
+                    cat.profiles
+                        .get(&rec.group)
+                        .and_then(|p| p.repo.as_deref())
+                        .or_else(|| cat.automatic.get(&rec.group).map(String::as_str))
+                        .or(rec.embedded_repo.as_deref())
+                        .and_then(|r| crate::model::valid_repo(r).ok())
+                })
+            });
         let model_id = sanitize_model_id(&format!("{}::{}", req.title, req.id));
         inputs.push(ArchiveInput {
             model_id,
             title: req.title.clone(),
             source_root: base_dir.to_string_lossy().into_owned(),
+            source_repo,
             files,
         });
     }
@@ -978,6 +997,7 @@ pub fn start_restore(
         if state.job.as_ref().is_some_and(|j| j.state == "running") {
             return Err("Another archive or restore job is already running.".into());
         }
+        secure_fs::Directory::create_tree(&dest_dir).map_err(|e| e.to_string())?;
         state.cancel = Some(Arc::clone(&cancel));
         state.job = Some(ArchiveJobStatus {
             kind: "restore".into(),
@@ -1810,6 +1830,8 @@ pub fn start_delete_originals(
         let mut deleted_count = 0usize;
         let mut deleted_bytes = 0u64;
         let del_res = lib.edit(|cat| {
+            let deleting_paths: std::collections::HashSet<String> =
+                handles.iter().map(|(rec, _, _, _)| rec.path.clone()).collect();
             for (rec, _, _, _) in &handles {
                 let still_ok = cat.files.get(&rec.path).is_some_and(|latest| {
                     latest.file_id == rec.file_id
@@ -1819,6 +1841,18 @@ pub fn start_delete_originals(
                 if !still_ok {
                     return Err(format!(
                         "'{}' changed before deletion. No files were deleted.",
+                        rec.filename
+                    ));
+                }
+                if crate::model_delete::is_component(rec)
+                    && cat.files.values().any(|other| {
+                        !deleting_paths.contains(&other.path)
+                            && !crate::model_delete::is_component(other)
+                            && crate::model_delete::companion_needed_by_weight(rec, other)
+                    })
+                {
+                    return Err(format!(
+                        "'{}' is now shared with another local model. No files were deleted.",
                         rec.filename
                     ));
                 }
@@ -1914,10 +1948,12 @@ pub fn delete_archived(library: &Library, model_id: &str) -> Result<u64, String>
 
 /// Find the indexed LoadedLLM records corresponding to an archived model's original paths,
 /// paired with the archive's expected SHA-256 for content verification prior to deletion.
+/// Shared companion files (`mmproj`, `dflash`, `mtp`, etc.) still needed by another remaining
+/// local model are excluded and counted in the third tuple element so they are never deleted.
 pub fn find_existing_originals(
     library: &Library,
     model_id: &str,
-) -> Result<(String, Vec<(Record, String)>), String> {
+) -> Result<(String, Vec<(Record, String)>, usize), String> {
     let store = open_store(library)?;
     let manifest = store.load_manifest(model_id).map_err(|e| e.to_string())?;
     if !manifest.verified_sha256 {
@@ -1939,7 +1975,24 @@ pub fn find_existing_originals(
             }
         }
     }
-    Ok((manifest.title, matched))
+    let matched_paths: std::collections::HashSet<String> =
+        matched.iter().map(|(r, _)| r.path.clone()).collect();
+    let mut deletable = Vec::with_capacity(matched.len());
+    let mut kept_shared = 0usize;
+    for (rec, sha) in matched {
+        let is_shared_companion = crate::model_delete::is_component(&rec)
+            && catalog_files.values().any(|other| {
+                !matched_paths.contains(&other.path)
+                    && !crate::model_delete::is_component(other)
+                    && crate::model_delete::companion_needed_by_weight(&rec, other)
+            });
+        if is_shared_companion {
+            kept_shared += 1;
+        } else {
+            deletable.push((rec, sha));
+        }
+    }
+    Ok((manifest.title, deletable, kept_shared))
 }
 
 pub fn cancel_job(library: &Library) {
@@ -2024,6 +2077,7 @@ mod phase2b_tests {
                 id: "muse-test".into(),
                 title: "Muse Test".into(),
                 files,
+                repo: None,
             }],
             "fast".into(),
         )
@@ -2094,8 +2148,9 @@ mod phase2b_tests {
         assert!(start_export(&lib, model_id.clone(), export_file.clone()).is_err());
         let saved = std::fs::read(&pack).unwrap();
         std::fs::write(&pack, b"truncated").unwrap();
-        let (title, records) = find_existing_originals(&lib, &model_id).unwrap();
+        let (title, records, kept_shared) = find_existing_originals(&lib, &model_id).unwrap();
         assert_eq!(records.len(), 2);
+        assert_eq!(kept_shared, 0);
         start_delete_originals(&lib, model_id.clone(), title.clone(), records.clone()).unwrap();
         assert_ne!(wait_job_done(&lib).state, "done");
         assert_eq!(std::fs::read(&shard_a).unwrap(), payload_a);
@@ -2222,6 +2277,7 @@ mod phase2b_tests {
                 id: "tiny".into(),
                 title: "Tiny".into(),
                 files,
+                repo: None,
             }],
             "fast".into(),
         )
@@ -2265,6 +2321,126 @@ mod phase2b_tests {
         let err = dir.entries(2).err().expect("expected budget error");
         assert_eq!(err.kind(), std::io::ErrorKind::Other);
         assert!(err.to_string().contains("budget"));
+    }
+
+    #[test]
+    fn archive_delete_originals_preserves_shared_companions_and_persists_source_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root_dir = tmp.path().join("library");
+        let store_dir = tmp.path().join("store");
+        let repo_dir = root_dir
+            .join("Hugging Face")
+            .join("unsloth")
+            .join("Qwen3-VL-8B-GGUF");
+        let bf16_dir = repo_dir.join("BF16");
+        let q4_dir = repo_dir.join("UD-Q4_K_XL");
+        std::fs::create_dir_all(&bf16_dir).unwrap();
+        std::fs::create_dir_all(&q4_dir).unwrap();
+        std::fs::create_dir_all(&store_dir).unwrap();
+
+        let bf16_path = bf16_dir.join("Qwen3-VL-8B-BF16.gguf");
+        let q4_path = q4_dir.join("Qwen3-VL-8B-UD-Q4_K_XL.gguf");
+        let mmproj_path = repo_dir.join("mmproj-BF16.gguf");
+        std::fs::write(&bf16_path, b"GGUFbf16weights12345678").unwrap();
+        std::fs::write(&q4_path, b"GGUFq4weights12345678").unwrap();
+        std::fs::write(&mmproj_path, b"GGUFmmprojprojector12345678").unwrap();
+
+        let lib = Library::open(data_dir).unwrap();
+        lib.add_roots(vec![root_dir.clone()]).unwrap();
+        lib.scan_now().unwrap();
+        lib.edit(|cat| {
+            cat.archive_store = Some(display_path(&store_dir.to_string_lossy()));
+            Ok(())
+        })
+        .unwrap();
+
+        let bf16_and_mmproj: Vec<String> = lib
+            .inner
+            .lock()
+            .unwrap()
+            .catalog
+            .files
+            .keys()
+            .filter(|k| k.ends_with("Qwen3-VL-8B-BF16.gguf") || k.ends_with("mmproj-BF16.gguf"))
+            .cloned()
+            .collect();
+        assert_eq!(bf16_and_mmproj.len(), 2);
+
+        start_archive(
+            &lib,
+            vec![ArchiveModelRequest {
+                id: "qwen3-vl-bf16".into(),
+                title: "Qwen3-VL-8B".into(),
+                files: bf16_and_mmproj,
+                repo: Some("unsloth/Qwen3-VL-8B-GGUF".into()),
+            }],
+            "fast".into(),
+        )
+        .unwrap();
+        let archived = wait_job_done(&lib);
+        assert_eq!(archived.state, "done", "{:?}", archived.error);
+        let model_id = archived.results[0].model_id.clone();
+
+        // Finding #2: source_repo is persisted on the archived model summary
+        let ov = overview(&lib).unwrap();
+        let info = ov
+            .summary
+            .models
+            .iter()
+            .find(|m| m.model_id == model_id)
+            .expect("archived model");
+        assert_eq!(
+            info.source_repo.as_deref(),
+            Some("unsloth/Qwen3-VL-8B-GGUF")
+        );
+
+        // Finding #1: shared mmproj-BF16.gguf is kept while Q4 sibling exists
+        let (title, records, kept_shared) = find_existing_originals(&lib, &model_id).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0.filename, "Qwen3-VL-8B-BF16.gguf");
+        assert_eq!(kept_shared, 1);
+
+        start_delete_originals(&lib, model_id.clone(), title, records).unwrap();
+        let removed = wait_job_done(&lib);
+        assert_eq!(removed.state, "done", "{:?}", removed.error);
+        assert!(!bf16_path.exists(), "BF16 original should be deleted");
+        assert!(q4_path.exists(), "Sibling Q4 weights must remain intact");
+        assert!(
+            mmproj_path.exists(),
+            "Shared mmproj companion must remain intact for sibling model"
+        );
+
+        // After sibling Q4 is removed, mmproj is no longer shared and becomes eligible
+        std::fs::remove_file(&q4_path).unwrap();
+        lib.scan_now().unwrap();
+        let (_, remaining_records, remaining_shared) =
+            find_existing_originals(&lib, &model_id).unwrap();
+        assert_eq!(remaining_records.len(), 1);
+        assert_eq!(remaining_records[0].0.filename, "mmproj-BF16.gguf");
+        assert_eq!(remaining_shared, 0);
+
+        // Finding #8: restore preflight rejection does not create an empty directory
+        lib.quant.lock().unwrap().job = Some(crate::quantize::QuantJobStatus {
+            state: "running".into(),
+            stage: "quantizing".into(),
+            model_title: "Busy".into(),
+            recipe_name: "Q4_K_M".into(),
+            tensors_done: 0,
+            tensors_total: 10,
+            percent: 10.0,
+            elapsed_secs: 1,
+            eta_secs: None,
+            bytes_written: 0,
+            source_bytes: 12,
+            source_precision: Some("BF16".into()),
+            output_path: None,
+            message: None,
+            error: None,
+        });
+        let never_created = tmp.path().join("should-not-be-created");
+        assert!(start_restore(&lib, model_id, never_created.clone(), false).is_err());
+        assert!(!never_created.exists());
     }
 }
 

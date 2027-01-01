@@ -219,6 +219,8 @@ pub struct ModelManifest {
     pub title: String,
     pub created_utc: u64,
     pub source_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_repo: Option<String>,
     pub mode: CompressionMode,
     pub original_bytes: u64,
     pub stored_bytes_at_archive: u64,

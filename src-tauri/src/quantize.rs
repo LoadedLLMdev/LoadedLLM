@@ -1020,7 +1020,7 @@ fn verify_library_dest_dir(library: &Library, target: &Path) -> Result<PathBuf, 
 
 /// Start an offline quantization job in the background (works from either an active BF16 GGUF on disk
 /// OR directly from an archived BF16 GGUF in the `llma` Pack Store with automatic temp cleanup).
-pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<(), String> {
+pub fn start_quantize(library: &Arc<Library>, mut req: QuantStartRequest) -> Result<(), String> {
     if crate::updates::is_updating() {
         return Err("An update is being installed. Wait for the restart.".into());
     }
@@ -1032,6 +1032,15 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
 
     // Resolve recipe (cached Unsloth header recipe first, otherwise built-in preset)
     let store_dir = library.archive_store_dir();
+    if let Some(id) = req.archived_model_id.as_deref().filter(|_| req.files.is_empty()) {
+        let manifest = PackStore::open(&store_dir)
+            .and_then(|store| store.load_manifest(id))
+            .map_err(|e| format!("Could not read archive manifest: {e}"))?;
+        if let Some(repo) = manifest.source_repo.as_deref().and_then(|r| valid_repo(r).ok()) {
+            req.recipe_key = recipe_key_for(Some(&repo), &req.title);
+            req.source_repo = Some(repo);
+        }
+    }
     let cached = load_recipes(&store_dir, &req.recipe_key);
     let recipe = cached
         .into_iter()
@@ -1281,14 +1290,26 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
             );
 
             let lib_prog = Arc::clone(&lib);
+            let restore_started = Instant::now();
             let restored = store.restore_model(model_id, &tmp_restore_dir, false, Some(&cancel), |ev| {
                 if let Ok(mut st) = lib_prog.quant.try_lock() {
                     if let Some(j) = st.job.as_mut() {
+                        let elapsed = restore_started.elapsed().as_secs();
                         j.stage = "restoring".into();
+                        j.elapsed_secs = elapsed;
+                        j.bytes_written = ev.bytes_done;
                         j.percent = if ev.bytes_total > 0 {
                             (ev.bytes_done as f64 / ev.bytes_total as f64) * 35.0
                         } else {
                             0.0
+                        };
+                        j.eta_secs = if ev.speed_bps > 0
+                            && ev.bytes_total > ev.bytes_done
+                            && elapsed >= 2
+                        {
+                            Some((ev.bytes_total - ev.bytes_done) / ev.speed_bps)
+                        } else {
+                            None
                         };
                     }
                 }
@@ -1350,6 +1371,8 @@ pub fn start_quantize(library: &Arc<Library>, req: QuantStartRequest) -> Result<
             let mut st = lib.quant.lock().unwrap();
             if let Some(j) = st.job.as_mut() {
                 j.stage = "quantizing".into();
+                j.bytes_written = 0;
+                j.eta_secs = None;
             }
         }
 
@@ -1728,14 +1751,23 @@ fn native_quantizer_roundtrip() {
     let store = PackStore::open(lib.archive_store_dir()).unwrap();
     let data = llma::store::ArchiveInput {
         model_id: "fixture".into(), title: "fixture".into(), source_root: String::new(),
+        source_repo: Some("owner/fixture".into()),
         files: vec![(input.clone(), "fixture-F16.gguf".into())],
     };
     store.archive_model(&data, llma::format::CompressionMode::Balanced, None, |_| {}).unwrap();
+    let mut cached = builtin_presets().into_iter().find(|r| r.name == "Q4_K_M").unwrap();
+    cached.name = "cached-Q4_K_M".into();
+    let key = recipe_key_for(Some("owner/fixture"), "fixture");
+    save_recipe(&lib.archive_store_dir(), &key, &cached).unwrap();
     for archived in [false, true] {
+        if archived {
+            fs::remove_file(&input).unwrap();
+            lib.scan_now().unwrap();
+        }
         start_quantize(&lib, QuantStartRequest {
             title: "fixture".into(), files: if archived { vec![] } else { files.clone() },
             archived_model_id: archived.then(|| "fixture".into()), recipe_key: "fixture".into(),
-            recipe_name: "Q4_K_M".into(), output_dir: None, source_repo: None, allow_requantize: false,
+            recipe_name: if archived { cached.name.clone() } else { "Q4_K_M".into() }, output_dir: None, source_repo: None, allow_requantize: false,
         }).unwrap();
         let start = std::time::Instant::now();
         loop {
@@ -1745,7 +1777,12 @@ fn native_quantizer_roundtrip() {
                 let mut output = fs::File::open(job.output_path.unwrap()).unwrap();
                 llma::parsers::validate_quantized_gguf(&mut output).unwrap();
                 assert!(output.metadata().unwrap().len() < buf.len() as u64);
-                assert_eq!(fs::read(&input).unwrap(), buf);
+                if archived {
+                    assert!(!input.exists());
+                    assert!(lib.inner.lock().unwrap().catalog.automatic.values().any(|r| r == "owner/fixture"));
+                } else {
+                    assert_eq!(fs::read(&input).unwrap(), buf);
+                }
                 assert!(!fs::read_dir(input.parent().unwrap()).unwrap().flatten()
                     .any(|f| f.file_name().to_string_lossy().starts_with(".llma-quant-tmp-")));
                 break;

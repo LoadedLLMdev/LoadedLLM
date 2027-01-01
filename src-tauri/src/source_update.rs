@@ -284,13 +284,13 @@ fn is_bundle_backup(path: &Path) -> bool {
         && fs::read_to_string(contents.join("Info.plist"))
             .is_ok_and(|plist| plist.contains("<string>app.loadedllm.library</string>"))
         && [
-            ("Resources", "icon.icns"),
-            ("_CodeSignature", "CodeResources"),
+            ("Resources", &["icon.icns", "mac.icns"][..]),
+            ("_CodeSignature", &["CodeResources"][..]),
         ]
         .iter()
-        .all(|(folder, file)| {
+        .all(|(folder, files)| {
             let dir = contents.join(folder);
-            matches!(dir.try_exists(), Ok(false)) || known_entries(&dir, &[], &[file])
+            matches!(dir.try_exists(), Ok(false)) || known_entries(&dir, &[], files)
         })
 }
 
@@ -599,6 +599,12 @@ mod tests {
             )
             .unwrap();
         }
+        for bundle in [&first, &second, &decoy] {
+            let resources = bundle.join("Contents/Resources");
+            fs::create_dir(&resources).unwrap();
+            fs::write(resources.join("mac.icns"), b"icon").unwrap();
+        }
+        assert!(is_bundle_backup(&first));
         fs::write(decoy.join("personal.txt"), b"keep").unwrap();
         assert_eq!(cleanup_old_backups_in(dir, "LoadedLLM.app"), 1);
         assert!(decoy.join("personal.txt").is_file());

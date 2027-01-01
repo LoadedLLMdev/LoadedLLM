@@ -10,7 +10,7 @@ import { Issue } from './library';
 import { formatArchiveSummaryForCopy, formatDuration, formatDurationMs, humanizeError } from './operation-summary';
 import { Modal } from './panels';
 import {
-  archivedMaster, bytes, localPath, text, throughput,
+  archivedMaster, bytes, isLinuxPlatform, localPath, text, throughput,
   type ArchiveJobStatus, type ArchiveOverview, type ArchivedModelInfo, type EstimateSummary, type LocalFile, type Model, type OperationSummary, type RestorePlan
 } from './types';
 
@@ -196,7 +196,12 @@ function RestoreModal({
               <strong title={localPath(activeDir)}>{localPath(activeDir)}</strong>
             </div>
             <div className="restore-space-metrics">
-              <span>Required: <strong>{bytes(plan.requiredBytes)}</strong></span>
+              <span>
+                Required: <strong>{bytes(plan.requiredWithReserve)}</strong>
+                {plan.requiredWithReserve > plan.requiredBytes && (
+                  <small> ({bytes(plan.requiredBytes)} + {bytes(plan.requiredWithReserve - plan.requiredBytes)} reserve)</small>
+                )}
+              </span>
               {plan.availableBytes != null && (
                 <span className={plan.enoughSpace ? '' : 'restore-space-low'}>
                   Available on {plan.drive}: <strong>{bytes(plan.availableBytes)}</strong>
@@ -314,11 +319,17 @@ function OperationSummaryCard({
   </div>;
 }
 
+function archivePathKey(path: string) {
+  const local = localPath(path);
+  return isLinuxPlatform() ? local : local.toLowerCase();
+}
+
 function toRequest(model: Model) {
   return {
     id: model.id,
     title: model.title,
     files: model.files.map(f => f.path),
+    repo: model.repo?.id || model.profile.repo || null,
   };
 }
 
@@ -512,12 +523,45 @@ export function ArchiveView({
 
   const indexedPathSet = useMemo(() => {
     const s = new Set<string>();
-    for (const f of indexedFiles) s.add(localPath(f.path).toLowerCase());
+    for (const f of indexedFiles) s.add(archivePathKey(f.path));
     return s;
   }, [indexedFiles]);
 
-  const hasOriginalsOnDisk = (m: ArchivedModelInfo) =>
-    m.files.some(f => f.originalPath && indexedPathSet.has(localPath(f.originalPath).toLowerCase()));
+  const companionOwners = useMemo(() => {
+    const owners = new Map<string, Set<string>>();
+    for (const model of models) {
+      for (const comp of model.companions) {
+        const key = archivePathKey(comp.path);
+        const set = owners.get(key) ?? new Set<string>();
+        set.add(model.id);
+        owners.set(key, set);
+      }
+    }
+    return owners;
+  }, [models]);
+
+  const hasOriginalsOnDisk = (m: ArchivedModelInfo) => {
+    const archivePaths = new Set(
+      m.files.map(f => f.originalPath && archivePathKey(f.originalPath)).filter(Boolean),
+    );
+    const archivedWeightOwners = new Set<string>();
+    for (const model of models) {
+      const weights = model.files.filter(f => !model.companions.includes(f));
+      if (weights.some(w => archivePaths.has(archivePathKey(w.path)))) {
+        archivedWeightOwners.add(model.id);
+      }
+    }
+    return m.files.some(f => {
+      if (!f.originalPath) return false;
+      const key = archivePathKey(f.originalPath);
+      if (!indexedPathSet.has(key)) return false;
+      const owners = companionOwners.get(key);
+      if (owners && [...owners].some(ownerId => !archivedWeightOwners.has(ownerId))) {
+        return false;
+      }
+      return true;
+    });
+  };
 
   async function pickStoreFolder() {
     await withLock(async () => {

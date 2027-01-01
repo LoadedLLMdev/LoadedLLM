@@ -29,6 +29,7 @@ const files = [...images.map(name => 'docs/images/'+name+'.png'),
   ...logos.map(name => 'src/assets/logos/'+name+'.webp'), 'src/assets/logos/google.png',
   'src/assets/logos/LOBE-LICENSE.txt', 'RELEASE_NOTES.md','LICENSE','README.md','THIRD_PARTY_LICENSES.md','scripts/test-frontend.mjs','package.json','package-lock.json','index.html',
   'tsconfig.json','vite.config.mjs','preview/build.mjs','preview/sample.js',
+  'DEVELOPMENT.md',
   'llma/Cargo.lock','llma/Cargo.toml','src-tauri/Cargo.toml','src-tauri/Cargo.lock',
   'src-tauri/build.rs','src-tauri/tauri.conf.json','src-tauri/tauri.macos.conf.json',
   'scripts/build-source.mjs','scripts/privacy-flags.mjs','scripts/verify-distribution.mjs','scripts/verify-privacy.mjs'];

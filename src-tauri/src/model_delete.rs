@@ -19,7 +19,7 @@ pub fn membership(cat: &Catalog) -> Vec<(String, String, Option<String>)> {
         .collect()
 }
 
-fn is_component(record: &Record) -> bool {
+pub(crate) fn is_component(record: &Record) -> bool {
     let name = record.filename.to_ascii_lowercase();
     let folder = Path::new(&record.path)
         .parent()
@@ -40,12 +40,37 @@ fn is_component(record: &Record) -> bool {
             | "mtp"
     ) || matches!(
         name.split(['-', '_', '.']).next(),
-        Some("mmproj" | "mtp" | "dspark" | "dflash")
-    ) || record
-        .facts
-        .architecture
-        .as_deref()
-        .is_some_and(|a| a.eq_ignore_ascii_case("dflash"))
+        Some("mmproj" | "mtp" | "dspark" | "dflash" | "imatrix")
+    ) || name.ends_with("-imatrix.gguf")
+        || name.ends_with("_imatrix.gguf")
+        || name.ends_with(".imatrix.gguf")
+        || record
+            .facts
+            .architecture
+            .as_deref()
+            .is_some_and(|a| a.eq_ignore_ascii_case("dflash"))
+}
+
+pub(crate) fn companion_needed_by_weight(companion: &Record, weight: &Record) -> bool {
+    if weight.root != companion.root {
+        return false;
+    }
+    let Some(parent) = Path::new(&companion.path).parent() else {
+        return false;
+    };
+    let weight_path = Path::new(&weight.path);
+    if weight_path.parent() == Some(parent) || weight_path.parent() == parent.parent() {
+        return true;
+    }
+    let hub = Path::new(&companion.root).join("Hugging Face");
+    let Ok(rel) = parent.strip_prefix(&hub) else {
+        return false;
+    };
+    let mut parts = rel.components();
+    if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+        return weight_path.starts_with(hub.join(owner).join(repo));
+    }
+    false
 }
 
 // Never infer deletion targets by walking a directory. Only accept an explicit
@@ -59,7 +84,7 @@ pub fn plan(cat: &Catalog, group: &str, paths: &[String]) -> Result<Vec<Record>,
     if weights.is_empty() || weights.iter().any(|f| !unique.contains(&f.path)) {
         return Err("The model file list changed. Review it again.".into());
     }
-    paths
+    let mut selected = paths
         .iter()
         .map(|path| {
             let record = cat
@@ -75,32 +100,26 @@ pub fn plan(cat: &Catalog, group: &str, paths: &[String]) -> Result<Vec<Record>,
                 return Err("Check the library folder and scan again.".into());
             }
             if record.group != group {
-                let parent = Path::new(path).parent().ok_or("Missing file location.")?;
-                let nearby = weights.iter().any(|w| {
-                    if w.root != record.root {
-                        return false;
-                    }
-                    let weight = Path::new(&w.path);
-                    if weight.parent() == Some(parent) || weight.parent() == parent.parent() {
-                        return true;
-                    }
-                    let hub = Path::new(&record.root).join("Hugging Face");
-                    let Ok(rel) = parent.strip_prefix(&hub) else {
-                        return false;
-                    };
-                    let mut parts = rel.components();
-                    if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
-                        return weight.starts_with(hub.join(owner).join(repo));
-                    }
-                    false
-                });
+                let nearby = weights.iter().any(|w| companion_needed_by_weight(record, w));
                 if !nearby || !is_component(record) {
                     return Err("Unrelated file in selection.".into());
                 }
             }
             Ok(record.clone())
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    // Apply the same protection even when the client supplied a stale selection.
+    selected.retain(|record| {
+        !is_component(record) || !cat.files.values().any(|other| {
+            !unique.contains(&other.path)
+                && !is_component(other)
+                && companion_needed_by_weight(record, other)
+        })
+    });
+    if selected.is_empty() {
+        return Err("These companions are still used by other local models.".into());
+    }
+    Ok(selected)
 }
 
 pub fn prompt(files: &[Record]) -> String {
@@ -199,7 +218,18 @@ mod tests {
         let group = "墨-Q4.gguf";
         assert!(plan(&cat, group, &[main.clone(), other.clone()]).is_err());
         assert!(plan(&cat, group, &[main.clone(), main.clone()]).is_err());
+        let protected = plan(&cat, group, &[main.clone(), side.clone()]).unwrap();
+        assert_eq!(protected, vec![cat.files[&main].clone()]);
+        // Keep the neighboring file indexed in a separate folder for the exclusive-handle checks.
+        let mut neighbor = cat.files.remove(&other).unwrap();
+        let nested = dir.0.join("unrelated");
+        fs::create_dir(&nested).unwrap();
+        fs::rename(&other, nested.join("Other.gguf")).unwrap();
+        let other = path_key(&nested.join("Other.gguf"));
+        neighbor.path = other.clone();
+        cat.files.insert(other.clone(), neighbor);
         let files = plan(&cat, group, &[main.clone(), side.clone()]).unwrap();
+        assert_eq!(files.len(), 2);
         let mut changed = cat.clone();
         changed.files.get_mut(&side).unwrap().write_stamp += 1;
         assert!(remove(&mut changed, group, &files).is_err());

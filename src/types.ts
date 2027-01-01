@@ -172,6 +172,7 @@ export interface ArchivedModelInfo {
   title: string;
   createdUtc: number;
   sourceRoot: string;
+  sourceRepo?: string | null;
   mode: string;
   originalBytes: number;
   referencedPhysicalBytes: number;
@@ -276,7 +277,7 @@ export function isMacPlatform(): boolean {
   return typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent || '');
 }
 
-function isLinuxPlatform(): boolean {
+export function isLinuxPlatform(): boolean {
   return typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform || navigator.userAgent || '');
 }
 

@@ -457,7 +457,7 @@ function App() {
               onOpenPicker={id => setArchivePickerInitial(id ? [id] : [])}
               onQuantizeArchived={m => setQuantTarget({
                 title: m.title,
-                repo: null,
+                repo: m.sourceRepo || null,
                 files: [],
                 archivedModelId: m.modelId,
                 sourcePrecision: archivedMaster(m.files)?.precision,

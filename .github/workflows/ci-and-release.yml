@@ -34,7 +34,7 @@ jobs:
             src-tauri -> target
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Build frontend
         run: npm run build

@@ -29,22 +29,25 @@ jobs:
           import {createHash} from 'node:crypto';
           import assert from 'node:assert/strict';
           const prompt = readFileSync('README.md','utf8').split('~~~text')[1].split('~~~')[0];
-          const [,url,commit] = prompt.match(/^Download (https:\/\/github\.com\/LoadedLLMdev\/LoadedLLM\/archive\/([a-f0-9]{40})\.zip)$/m);
+          const base = 'https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v1.0.0/';
+          const name = 'LoadedLLM-v1.0.0-source.zip';
+          const [,url,checksums] = prompt.match(/^Download (\S+)\r?\nand (\S+)$/m);
+          assert.equal(url,base+name);
+          assert.equal(checksums,base+'SHA256SUMS.txt');
           const [expected] = prompt.match(/^[a-f0-9]{64}$/m);
-          const response = await fetch(url);
-          assert(response.ok, 'GitHub source download failed');
+          const [response,manifest] = await Promise.all([fetch(url),fetch(checksums)]);
+          assert(response.ok && manifest.ok, 'GitHub source or checksum download failed');
+          assert.equal((await manifest.text()).trim(),expected+'  '+name);
           const bytes = Buffer.from(await response.arrayBuffer());
           assert.equal(createHash('sha256').update(bytes).digest('hex'), expected);
           writeFileSync('source.zip',bytes,{flag:'wx'});
-          writeFileSync('source-commit',commit,{flag:'wx'});
-          console.log('Verified',commit,expected);
+          console.log('Verified',url,expected);
           JS
           if [ "$RUNNER_OS" = Windows ]; then
-            powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath source.zip -DestinationPath . -ErrorAction Stop'
+            powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath source.zip -DestinationPath source -ErrorAction Stop'
           else
-            unzip -q source.zip
+            unzip -q source.zip -d source
           fi
-          mv "LoadedLLM-$(cat source-commit)" source
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q

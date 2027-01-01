@@ -41,9 +41,11 @@ Paste this into a coding agent with terminal access. You may need to approve sys
 Install LoadedLLM v1.0.0 from source and open it for me. Detect Windows x64,
 Apple Silicon macOS or Ubuntu 24.04 x64. Stop on other platforms.
 
-Download https://github.com/LoadedLLMdev/LoadedLLM/archive/caca4d46a079cd3d9efa7a0593b3a903bd00ebdd.zip
-Verify this SHA-256 before extracting into a fresh folder. Stop on a mismatch.
-9c1a3edfdb60c2801b3d37c8a0e6418d67026796093afab8e55a779bfbb4d299
+Download https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v1.0.0/LoadedLLM-v1.0.0-source.zip
+and https://github.com/LoadedLLMdev/LoadedLLM/releases/download/v1.0.0/SHA256SUMS.txt
+Verify the ZIP against both SHA256SUMS.txt and this SHA-256 before extracting
+into a fresh folder. Stop on any mismatch.
+f9ddf9c3b784bc2e2b0efb071704c7c7954039849e04863e8adbe4f5e3397bc0
 
 Review the build scripts, locks and relevant app code before running them.
 Assess advisories for this platform and actual usage. Report informational
@@ -62,7 +64,7 @@ entry. Launch the installed app normally without a dev server. Report its
 location and let me confirm it opened.
 ~~~
 
-The pinned [source revision](https://github.com/LoadedLLMdev/LoadedLLM/tree/caca4d46a079cd3d9efa7a0593b3a903bd00ebdd) includes fixes made after the original v1.0.0 release. Keep the build tools installed for updates.
+The pinned [source revision](https://github.com/LoadedLLMdev/LoadedLLM/tree/8f1ae5f63bdd6a7ed1c177e98a9164d8af175809) includes fixes made after the original v1.0.0 release. Keep the build tools installed for updates.
 
 **Make it yours.** Ask your agent to customize the source for your workflow. We welcome [issues](https://github.com/LoadedLLMdev/LoadedLLM/issues) and [pull requests](https://github.com/LoadedLLMdev/LoadedLLM/pulls).
 
